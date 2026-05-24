@@ -15,7 +15,7 @@ import math
 from dataclasses import dataclass
 
 import numpy as np
-from scipy.optimize import brentq
+from scipy.optimize import root_scalar
 
 from oamp.bodies import EARTH
 
@@ -170,9 +170,13 @@ def lambert_universal(
         )
 
     try:
-        z = brentq(F, z_lo, z_hi, xtol=1e-12, maxiter=max_iter)
-        converged = True
-        it = max_iter  # brentq does not expose iteration count
+        result = root_scalar(
+            F, bracket=(z_lo, z_hi), method="brentq",
+            xtol=1e-12, maxiter=max_iter,
+        )
+        z = float(result.root)
+        converged = bool(result.converged)
+        it = int(result.iterations)
     except Exception as e:
         raise RuntimeError(f"Lambert root-finding failed: {e}") from e
 

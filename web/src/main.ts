@@ -37,6 +37,33 @@ import {
 import { fetchEarthCoastline } from "./render/earth-coastline";
 import { gmstFromTdb } from "./render/gmst";
 import { initRenderer, type Renderer } from "./render/scene";
+import {
+  BODY,
+  C_ARRIVE,
+  C_BURN,
+  C_DEPART,
+  C_TRANSFER,
+  EM_LENGTH_M,
+  EM_MEAN_MOTION_RAD_S,
+  EM_MU_FRONTEND,
+  EM_TIME_UNIT_S,
+  INCLINATION_DEG,
+  MU_EARTH,
+  R0,
+  R_EARTH,
+  type BodyName,
+} from "./constants";
+import {
+  applyBurnWindows,
+  colorByPhases,
+  findApses,
+  statesToPositions,
+} from "./trajectory";
+import {
+  formatSimTime,
+  tdbSecondsToUtcInput,
+  utcToTdbSeconds,
+} from "./time";
 
 const status = document.getElementById("status")!;
 const version = document.getElementById("version")!;
@@ -73,79 +100,6 @@ const playSpeedSel = document.getElementById("play-speed") as HTMLSelectElement;
 const setStatus = (s: string) => { status.textContent = s; };
 const showBanner = (msg: string) => { banner.textContent = msg; banner.classList.add("show"); };
 
-// J2000 epoch in UTC milliseconds (2000-01-01T11:58:55.816Z).
-const J2000_UTC_MS = Date.UTC(2000, 0, 1, 11, 58, 55, 816);
-// Approximate TT − UTC offset (32.184 s + 37 s leap seconds for post-2017 dates).
-// Backend SPICE module re-derives precise leap seconds; this is good to ~1 s.
-const TT_UTC_OFFSET_S = 69.184;
-
-/** Convert an ISO-ish "YYYY-MM-DDTHH:MM:SS" UTC string to TDB seconds since J2000.
- *  Returns 0 for empty input. */
-function utcToTdbSeconds(utc: string): number {
-  if (!utc) return 0;
-  const ms = Date.parse(utc.endsWith("Z") ? utc : utc + "Z");
-  if (!Number.isFinite(ms)) return 0;
-  return (ms - J2000_UTC_MS) / 1000 + TT_UTC_OFFSET_S;
-}
-
-/** Inverse of utcToTdbSeconds: TDB seconds → "YYYY-MM-DDTHH:MM:SS" (UTC). */
-function tdbSecondsToUtcInput(tdb: number): string {
-  if (!Number.isFinite(tdb) || tdb === 0) return "";
-  const utcMs = (tdb - TT_UTC_OFFSET_S) * 1000 + J2000_UTC_MS;
-  const d = new Date(utcMs);
-  // Keep to seconds resolution and strip the trailing "Z" / ".000" for datetime-local.
-  return d.toISOString().slice(0, 19);
-}
-
-const MU_EARTH = 3.986004418e14;
-const R_EARTH = 6_378_137;
-const R0 = 7_000_000;
-const INCLINATION_DEG = 51.6;
-
-// Body constants table for the central-body selector. Mirrors the canonical
-// values in `backend/oamp/bodies.py` — used to seed the editor IC defaults
-// and to render the body as an oblate spheroid where appropriate.
-type BodyName = "EARTH" | "MOON";
-const BODY: Record<BodyName, {
-  mu: number;
-  radius: number;        // equatorial
-  polar_radius: number;  // along the spin axis
-  default_alt_m: number;
-  label: string;
-}> = {
-  EARTH: {
-    mu: 3.986004418e14,
-    radius: 6_378_137,
-    polar_radius: 6_356_752.314,  // WGS-84, 1/f = 298.257_223_563
-    default_alt_m: 622_000,
-    label: "Earth",
-  },
-  MOON: {
-    mu: 4.9048695e12,
-    radius: 1_737_400,
-    polar_radius: 1_736_000,      // IAU 2009 — 1/f ≈ 1240.6
-    default_alt_m: 100_000,
-    label: "Moon",
-  },
-};
-
-// Earth--Moon system constants used by the EM_SYNODIC view-frame transform.
-// Mirror of backend `oamp.dynamics.cr3bp.EM_MU` / `EM_LENGTH_M` / `EM_MEAN_MOTION_RAD_S`.
-const EM_MU_FRONTEND = BODY.MOON.mu / (BODY.EARTH.mu + BODY.MOON.mu);
-const EM_LENGTH_M = 384_400_000;
-// Non-dim CR3BP time has units of 1/n (mean motion). For the Earth--Moon
-// system n ≈ 2.66e-6 rad/s, so one non-dim unit ≈ 375 700 s ≈ 4.35 days.
-// Multiply non-dim t by EM_TIME_UNIT_S to get SI seconds before feeding it to
-// the scrubber / playback engine.
-const EM_MEAN_MOTION_RAD_S = 2.661699e-6;
-const EM_TIME_UNIT_S = 1 / EM_MEAN_MOTION_RAD_S;
-
-// Phase colours (phosphor palette + accents for distinct transfer phases).
-const C_DEPART:  [number, number, number] = [0.20, 1.00, 0.30]; // bright phosphor — initial orbit
-const C_TRANSFER:[number, number, number] = [1.00, 0.70, 0.10]; // amber — transfer arc
-const C_ARRIVE:  [number, number, number] = [0.30, 0.70, 1.00]; // cyan — destination orbit
-const C_BURN:    [number, number, number] = [1.00, 0.18, 0.08]; // phosphor red — finite burn
-
 function selectButton(active: HTMLButtonElement): void {
   for (const b of allButtons) {
     b.setAttribute("aria-pressed", b === active ? "true" : "false");
@@ -179,44 +133,6 @@ function refreshCameraTarget(): void {
 }
 
 camTargetSel.addEventListener("change", refreshCameraTarget);
-
-/** Find apsides: zero-crossings of the radial velocity ṙ = (r·v)/|r|.
- *  More robust than triplet-extremum detection — won't pepper a near-circular
- *  orbit with markers from floating-point wobble.  Returns nothing for orbits
- *  whose radial span is below ~0.1% of the mean (effectively circular). */
-function findApses(
-  states: number[][],
-): Array<{ position: Vec3; isPeriapsis: boolean }> {
-  const out: Array<{ position: Vec3; isPeriapsis: boolean }> = [];
-  if (states.length < 3) return out;
-  // Skip markers when the orbit is too circular to have a meaningful apse.
-  let rMin = Infinity, rMax = 0;
-  for (const s of states) {
-    const r = Math.hypot(s[0]!, s[1]!, s[2]!);
-    if (r < rMin) rMin = r;
-    if (r > rMax) rMax = r;
-  }
-  if (rMax - rMin < 1e-3 * (rMax + rMin) * 0.5) return out;
-
-  const rdot = (s: number[]) => {
-    const r = Math.hypot(s[0]!, s[1]!, s[2]!);
-    return (s[0]! * s[3]! + s[1]! * s[4]! + s[2]! * s[5]!) / r;
-  };
-  let prev = rdot(states[0]!);
-  for (let i = 1; i < states.length; i++) {
-    const cur = rdot(states[i]!);
-    const s = states[i]!;
-    // ṙ goes negative → positive : periapsis just crossed.
-    // ṙ goes positive → negative : apoapsis just crossed.
-    if (prev < 0 && cur >= 0) {
-      out.push({ position: [s[0]!, s[1]!, s[2]!], isPeriapsis: true });
-    } else if (prev > 0 && cur <= 0) {
-      out.push({ position: [s[0]!, s[1]!, s[2]!], isPeriapsis: false });
-    }
-    prev = cur;
-  }
-  return out;
-}
 
 const ALT_W = 200, ALT_H = 30;
 let altMinR = 0, altMaxR = 1;
@@ -460,71 +376,6 @@ function updateScrubMarker(idx: number): void {
 }
 
 scrub.addEventListener("input", () => updateScrubMarker(parseInt(scrub.value, 10)));
-
-/** Render mission time in the largest readable unit (seconds → hours → days). */
-function formatSimTime(t: number): string {
-  if (!Number.isFinite(t)) return "—";
-  const a = Math.abs(t);
-  if (a < 600)    return `${t.toFixed(0)} s`;
-  if (a < 7200)   return `${(t / 60).toFixed(1)} min`;
-  if (a < 172800) return `${(t / 3600).toFixed(2)} h`;
-  return `${(t / 86400).toFixed(2)} d`;
-}
-
-function statesToPositions(states: number[][]): Float32Array<ArrayBuffer> {
-  const out = new Float32Array(states.length * 3);
-  for (let i = 0; i < states.length; i++) {
-    const s = states[i]!;
-    out[i * 3 + 0] = s[0]!;
-    out[i * 3 + 1] = s[1]!;
-    out[i * 3 + 2] = s[2]!;
-  }
-  return out;
-}
-
-/** Override colours for samples that fall inside a finite-burn window.
- *  Mutates `buf` in-place and returns it. */
-function applyBurnWindows(
-  buf: Float32Array<ArrayBuffer>,
-  times: number[],
-  burns: Array<[number, number]>,   // [t_start, t_end] per burn
-): Float32Array<ArrayBuffer> {
-  for (let i = 0; i < times.length; i++) {
-    const t = times[i]!;
-    for (const [t0, t1] of burns) {
-      if (t >= t0 && t <= t1) {
-        buf[i * 3 + 0] = C_BURN[0];
-        buf[i * 3 + 1] = C_BURN[1];
-        buf[i * 3 + 2] = C_BURN[2];
-        break;
-      }
-    }
-  }
-  return buf;
-}
-
-/** Build a per-vertex colour buffer that paints each segment of the trajectory
- *  in one of N phase colours. `phaseStarts` is the time threshold at which to
- *  switch to the next colour; `times` is the per-sample timestamp array. */
-function colorByPhases(
-  times: number[],
-  phaseStarts: number[],
-  colors: ReadonlyArray<[number, number, number]>,
-): Float32Array<ArrayBuffer> {
-  const N = times.length;
-  const out = new Float32Array(N * 3);
-  let phase = 0;
-  for (let i = 0; i < N; i++) {
-    while (phase + 1 < phaseStarts.length && times[i]! >= phaseStarts[phase + 1]!) {
-      phase++;
-    }
-    const c = colors[Math.min(phase, colors.length - 1)]!;
-    out[i * 3 + 0] = c[0];
-    out[i * 3 + 1] = c[1];
-    out[i * 3 + 2] = c[2];
-  }
-  return out;
-}
 
 async function showLeo(renderer: Renderer, j2 = false): Promise<void> {
   rotateEarth = true; activeEpochTdb = 0;

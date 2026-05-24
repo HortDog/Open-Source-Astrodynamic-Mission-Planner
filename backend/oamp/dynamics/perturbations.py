@@ -33,6 +33,7 @@ from oamp.bodies import (
     ASTRONOMICAL_UNIT_M,
     EARTH,
     SOLAR_RADIATION_PRESSURE_AU,
+    SUN,
     Body,
 )
 
@@ -169,6 +170,7 @@ def third_body(
     target_mu: float,
     observer: str = "EARTH",
     frame: str = "J2000",
+    state_fn: Callable[[float], tuple[np.ndarray, np.ndarray]] | None = None,
 ) -> Perturbation:
     """Indirect + direct point-mass perturbation from a third body.
 
@@ -180,31 +182,105 @@ def third_body(
     with q = (r·(r + 2 s)) / |s|², s = r_body − r_observer, and
     f(q) = q(3 + 3q + q²) / (1 + (1+q)^{3/2}).
 
-    The SPICE call is the only step that touches I/O — for performance it
-    could be cached, but at 1 ephemeris call per RHS evaluation it's cheap.
+    When ``state_fn`` is supplied it is used to look up the third-body state
+    instead of hitting SPICE directly — typically the propagator pre-builds a
+    cubic-Hermite interpolant per arc (`oamp.spice.ephemeris_cache`) so the
+    hot path is array math instead of an `spkezr` call per RHS evaluation.
     """
 
-    def _accel(t: float, r: np.ndarray, _v: np.ndarray) -> np.ndarray:
-        from oamp import spice  # local import: SPICE is optional
+    if state_fn is not None:
+        def _accel(t: float, r: np.ndarray, _v: np.ndarray) -> np.ndarray:
+            s, _ = state_fn(t)
+            s = np.asarray(s, dtype=float)
+            s_norm = float(np.linalg.norm(s))
+            if s_norm == 0.0:
+                return np.zeros(3)
+            q = float(np.dot(r, r - 2 * s) / np.dot(s, s))
+            fq = q * (3 + 3 * q + q * q) / (1 + (1 + q) ** 1.5)
+            return -target_mu * (r + fq * s) / s_norm**3
+    else:
+        def _accel(t: float, r: np.ndarray, _v: np.ndarray) -> np.ndarray:
+            from oamp import spice  # local import: SPICE is optional
 
-        s, _ = spice.body_state(target_name, t, observer=observer, frame=frame)
-        s = np.asarray(s, dtype=float)
-        d = r - s  # vector from third body to spacecraft
-        d_norm = float(np.linalg.norm(d))
-        s_norm = float(np.linalg.norm(s))
-        if d_norm == 0.0 or s_norm == 0.0:
-            return np.zeros(3)
-        # Direct + indirect, regularised (Battin §8.6.4 / Montenbruck eq. 3.36).
-        q = float(np.dot(r, r - 2 * s) / np.dot(s, s))
-        fq = q * (3 + 3 * q + q * q) / (1 + (1 + q) ** 1.5)
-        return -target_mu * (r + fq * s) / s_norm**3
+            s, _ = spice.body_state(target_name, t, observer=observer, frame=frame)
+            s = np.asarray(s, dtype=float)
+            s_norm = float(np.linalg.norm(s))
+            if s_norm == 0.0:
+                return np.zeros(3)
+            q = float(np.dot(r, r - 2 * s) / np.dot(s, s))
+            fq = q * (3 + 3 * q + q * q) / (1 + (1 + q) ** 1.5)
+            return -target_mu * (r + fq * s) / s_norm**3
 
     return _accel
 
 
 # --------------------------------------------------------------------------- #
-#  Solar radiation pressure  (cannonball, with cylindrical Earth shadow)
+#  Solar radiation pressure  (cannonball, conical shadow with penumbra)
 # --------------------------------------------------------------------------- #
+
+
+def _conical_shadow_fraction(
+    r_sat_to_sun: np.ndarray,
+    r_sat_to_body: np.ndarray,
+    sun_radius_m: float,
+    body_radius_m: float,
+) -> float:
+    """Fraction of the Sun's disc visible to the spacecraft, ν ∈ [0, 1].
+
+    Geometry (Montenbruck & Gill §3.4): we work in the spacecraft's local
+    frame.  Two discs project onto the sky:
+
+      a = arcsin(R_sun  / |r_sat→sun|)    — angular radius of the Sun
+      b = arcsin(R_body / |r_sat→body|)   — angular radius of the occulter
+      c = angle between r_sat→sun and r_sat→body
+
+    Three regimes:
+      * c >= a + b           → no overlap (full sun)              ν = 1
+      * c <= |a − b|, b ≥ a  → Sun fully behind body (umbra)      ν = 0
+      * c <= |a − b|, a > b  → annular eclipse                    ν = 1 − b²/a²
+      * otherwise            → partial (penumbra), circular-overlap formula
+
+    Returns 1 = full sun, 0 = umbra, intermediate = penumbra.
+    """
+    d_sun = float(np.linalg.norm(r_sat_to_sun))
+    d_body = float(np.linalg.norm(r_sat_to_body))
+    if d_sun == 0.0 or d_body == 0.0:
+        return 1.0
+    # If we're "in front of" the body (between body and sun), no eclipse.
+    if float(np.dot(r_sat_to_body, r_sat_to_sun)) <= 0.0:
+        return 1.0
+    sin_a = min(1.0, sun_radius_m / d_sun)
+    sin_b = min(1.0, body_radius_m / d_body)
+    a = math.asin(sin_a)
+    b = math.asin(sin_b)
+    cos_c = float(np.dot(r_sat_to_sun, r_sat_to_body)) / (d_sun * d_body)
+    cos_c = max(-1.0, min(1.0, cos_c))
+    c = math.acos(cos_c)
+
+    if c >= a + b:
+        return 1.0
+    if c + b <= a:
+        # Body entirely inside Sun's disc → annular eclipse.
+        return 1.0 - (b * b) / (a * a)
+    if c + a <= b:
+        # Sun entirely behind body → total eclipse.
+        return 0.0
+
+    # Partial overlap (penumbra). Area of intersection of two circular discs.
+    # Use the closed-form lens area in terms of (a, b, c); ν = 1 - A_overlap / A_sun.
+    cos_x = (a * a + c * c - b * b) / (2.0 * a * c)
+    cos_y = (b * b + c * c - a * a) / (2.0 * b * c)
+    cos_x = max(-1.0, min(1.0, cos_x))
+    cos_y = max(-1.0, min(1.0, cos_y))
+    x = math.acos(cos_x)
+    y = math.acos(cos_y)
+    # Area of the lens (intersection of the two angular discs).
+    A_lens = (a * a) * (x - 0.5 * math.sin(2.0 * x)) \
+           + (b * b) * (y - 0.5 * math.sin(2.0 * y))
+    A_sun = math.pi * a * a
+    if A_sun == 0.0:
+        return 1.0
+    return max(0.0, min(1.0, 1.0 - A_lens / A_sun))
 
 
 def solar_radiation_pressure(
@@ -212,40 +288,43 @@ def solar_radiation_pressure(
     observer: str = "EARTH",
     frame: str = "J2000",
     body_radius_m: float = EARTH.radius,
+    sun_radius_m: float = SUN.radius,
+    state_fn: Callable[[float], tuple[np.ndarray, np.ndarray]] | None = None,
 ) -> Perturbation:
-    """Cannonball SRP with cylindrical Earth-shadow eclipse.
+    """Cannonball SRP with a conical shadow that includes the penumbra.
 
     a_SRP = ν · (P0 · (AU/r_sun)²) · C_R · A/m · r̂_sun→sat
 
-    where ν ∈ [0, 1] is the shadow function. The cylindrical model is
-    coarse (no penumbra) but adequate for LEO/MEO trade studies.
+    where ν ∈ [0, 1] is the shadow function from `_conical_shadow_fraction`.
+    Penumbra-aware: matters for GEO station-keeping budgets and any
+    eclipse-sensitive ops where a binary umbra/full-sun model under-counts
+    the time spent in partial illumination.
     """
 
-    def _accel(t: float, r: np.ndarray, _v: np.ndarray) -> np.ndarray:
+    def _sun_position(t: float) -> np.ndarray:
+        if state_fn is not None:
+            return np.asarray(state_fn(t)[0], dtype=float)
         from oamp import spice
-
         r_sun, _ = spice.body_state("SUN", t, observer=observer, frame=frame)
-        r_sun = np.asarray(r_sun, dtype=float)
+        return np.asarray(r_sun, dtype=float)
 
-        # Vector from satellite to Sun.
+    def _accel(t: float, r: np.ndarray, _v: np.ndarray) -> np.ndarray:
+        r_sun = _sun_position(t)
         sat_to_sun = r_sun - r
         d_au = float(np.linalg.norm(sat_to_sun)) / ASTRONOMICAL_UNIT_M
         if d_au == 0.0:
             return np.zeros(3)
         sun_hat = sat_to_sun / np.linalg.norm(sat_to_sun)
 
-        # Cylindrical-shadow occultation: spacecraft is in eclipse when
-        # (r · -sun_hat) > 0  AND  perp distance < body_radius.
-        anti_sun = -sun_hat
-        along = float(np.dot(r, anti_sun))
-        if along > 0.0:
-            perp = r - along * anti_sun
-            if float(np.linalg.norm(perp)) < body_radius_m:
-                return np.zeros(3)  # in shadow
+        # Conical (penumbra-aware) shadow.  `r` is the spacecraft position
+        # relative to the central body, so `-r` is the body's position in the
+        # spacecraft frame.
+        nu = _conical_shadow_fraction(sat_to_sun, -r, sun_radius_m, body_radius_m)
+        if nu == 0.0:
+            return np.zeros(3)
 
         P = SOLAR_RADIATION_PRESSURE_AU / (d_au * d_au)
-        coeff = -P * vehicle.srp_cr * vehicle.srp_area_m2 / vehicle.mass_kg
-        # Force is along the photon direction (sun → sat = -sun_hat).
+        coeff = -nu * P * vehicle.srp_cr * vehicle.srp_area_m2 / vehicle.mass_kg
         return coeff * sun_hat
 
     return _accel
@@ -315,14 +394,19 @@ def atmospheric_drag(
     rho_simple = density_fn or _exponential_density
     rho_full = density_fn_full
 
+    # Co-rotation axis: the body's spin pole in J2000. For Earth this reduces
+    # to +Z by definition of the frame; for Moon/Mars/etc. the pole is tilted
+    # away from +Z and the wind direction differs accordingly. Captured once
+    # at compose time — the pole is fixed on any mission-relevant timescale.
+    from oamp.frames import body_pole_in_j2000
+    omega_vec = body.omega * body_pole_in_j2000(body)
+
     def _accel(t: float, r: np.ndarray, v: np.ndarray) -> np.ndarray:
         altitude = float(np.linalg.norm(r)) - body.radius
         d = rho_full(t, r) if rho_full is not None else rho_simple(altitude)
         if d == 0.0:
             return np.zeros(3)
-        # Inertial → relative velocity via co-rotation: ω × r.
-        omega = np.array([0.0, 0.0, body.omega])
-        v_rel = v - np.cross(omega, r)
+        v_rel = v - np.cross(omega_vec, r)
         speed = float(np.linalg.norm(v_rel))
         if speed == 0.0:
             return np.zeros(3)

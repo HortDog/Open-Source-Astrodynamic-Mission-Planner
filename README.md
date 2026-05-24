@@ -11,7 +11,7 @@ phosphor-styled WebGPU sandbox frontend. AGPLv3.
   - `oamp.bodies`     — central-body constants (μ, R, J₂…J₆, ω)
   - `oamp.dynamics`   — `newtonian`, `integrators` (Verlet/Yoshida), `perturbations`, `cr3bp`, `frames`, `transfers`, `optimization`, `launch`, `atmosphere` (MSIS)
   - `oamp.spice`      — kernel manifest + SHA256-verified downloader + SI-unit query wrapper
-  - `oamp.tle`        — SGP4 + Celestrak fetcher
+  - `oamp.tle`        — SGP4 + Celestrak fetcher, with IAU 1976/1980 TEME→J2000 rotation
   - `oamp.timescales` — UTC ↔ TDB ET conversions
 - `web/` — Vite + TypeScript frontend (WebGPU)
   - `src/render/scene.ts`           — WebGPU thick-line renderer
@@ -47,8 +47,10 @@ open-loop launch simulator, SPICE wrapper with SHA256-pinned kernel manifest,
 WebGPU 3D viewer with orbit camera and phase-coloured trajectories.
 
 **Phase 2 — Precision Newtonian.** Pluggable perturbation engine
-(zonal J₂–J₆, third-body Moon/Sun via SPICE, cannonball SRP with cylindrical
-shadow, exponential + MSIS drag); symplectic integrators (Verlet, Yoshida-4);
+(zonal J₂–J₆, third-body Moon/Sun via SPICE with per-arc cubic-Hermite
+ephemeris caching, cannonball SRP with conical penumbra-aware shadow,
+exponential + MSIS drag with body-pole-aligned co-rotation); symplectic
+integrators (Verlet, Yoshida-4);
 impulsive Δv in RIC + finite burns; Lambert universal-variable solver;
 closed-form Hohmann; CasADi/IPOPT multi-burn NLP; SGP4 TLE ingest; WebSocket
 streaming; maneuver editor + time scrubber UI.
