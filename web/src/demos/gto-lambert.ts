@@ -38,7 +38,7 @@ export const DEMO_GTO_LAMBERT: Demo = {
       body: "EARTH", mode: "J2000",
       r: r1, v: [0, v_dep_circ, 0],
       duration_s: TOF_S * 1.05,
-      steps: 800,
+      steps: 2500,
       integrator: "dop853",
       view_frame: "J2000_EARTH",
       maneuvers: [

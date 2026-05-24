@@ -23,7 +23,7 @@ export const DEMO_LEO_TO_ISS_HOHMANN: Demo = {
       r: [R1, 0, 0],
       v: [0, v_dep, 0],
       duration_s: h.transfer_time_s + 2 * Math.PI * Math.sqrt(R2 ** 3 / BODY.EARTH.mu) * 0.25,
-      steps: 600,
+      steps: 2400,
       integrator: "dop853",
       view_frame: "J2000_EARTH",
       maneuvers: [

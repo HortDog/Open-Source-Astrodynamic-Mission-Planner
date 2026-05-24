@@ -228,6 +228,13 @@ def _iter_arcs(
     y = y0.copy()
     yielded_first = False
 
+    # A maneuver scheduled at t_offset_s == 0 must fire BEFORE the first arc
+    # integrates -- otherwise it falls before the arc-end-applied loop below
+    # and gets silently dropped.  Apply it now in-place.
+    if 0.0 in man_at:
+        dv_inertial_0 = ric_to_inertial(y[:3], y[3:], np.asarray(man_at[0.0].dv_ric))
+        y[3:] += dv_inertial_0
+
     for i, n_samples in enumerate(arc_samples):
         t_a, t_b = breakpoints[i], breakpoints[i + 1]
         if t_b <= t_a:

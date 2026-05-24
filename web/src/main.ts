@@ -81,24 +81,11 @@ const status = document.getElementById("status")!;
 const version = document.getElementById("version")!;
 const banner = document.getElementById("banner")!;
 const canvas = document.getElementById("scene") as HTMLCanvasElement;
-const btnLeo = document.getElementById("btn-leo") as HTMLButtonElement;
-const btnLaunch = document.getElementById("btn-launch") as HTMLButtonElement;
-const btnLeoJ2 = document.getElementById("btn-leo-j2") as HTMLButtonElement;
-const btnHohmann = document.getElementById("btn-hohmann") as HTMLButtonElement;
-const btnLambert = document.getElementById("btn-lambert") as HTMLButtonElement;
-const btnCislunar = document.getElementById("btn-cislunar") as HTMLButtonElement;
-const btnCr3bp = document.getElementById("btn-cr3bp") as HTMLButtonElement;
-const btnManifold = document.getElementById("btn-manifold") as HTMLButtonElement;
-const btnWsb = document.getElementById("btn-wsb") as HTMLButtonElement;
 const btnEditor = document.getElementById("btn-editor") as HTMLButtonElement;
 const editor = document.getElementById("editor") as HTMLElement;
 const scrub = document.getElementById("scrub") as HTMLInputElement;
 const scrubInfo = document.getElementById("scrub-info") as HTMLSpanElement;
 const camTargetSel = document.getElementById("cam-target") as HTMLSelectElement;
-const allButtons = [
-  btnLeo, btnLaunch, btnLeoJ2, btnHohmann, btnLambert,
-  btnCislunar, btnCr3bp, btnManifold, btnWsb,
-];
 const btnCancel = document.getElementById("btn-cancel") as HTMLButtonElement;
 const btnRecenter = document.getElementById("btn-recenter") as HTMLButtonElement;
 const btnSaveMission = document.getElementById("btn-save-mission") as HTMLButtonElement;
@@ -112,10 +99,10 @@ const playSpeedSel = document.getElementById("play-speed") as HTMLSelectElement;
 const setStatus = (s: string) => { status.textContent = s; };
 const showBanner = (msg: string) => { banner.textContent = msg; banner.classList.add("show"); };
 
-function selectButton(active: HTMLButtonElement): void {
-  for (const b of allButtons) {
-    b.setAttribute("aria-pressed", b === active ? "true" : "false");
-  }
+function selectButton(_active: HTMLButtonElement): void {
+  // No-op stub kept so existing demo callers (now superseded by the editor
+  // Demo dropdown) don't crash if any are still referenced.  Safe to remove
+  // once the legacy show*() helpers are fully retired.
 }
 
 // --------------------------------------------------------------------------- //
@@ -388,627 +375,6 @@ function updateScrubMarker(idx: number): void {
 }
 
 scrub.addEventListener("input", () => updateScrubMarker(parseInt(scrub.value, 10)));
-
-async function showLeo(renderer: Renderer, j2 = false): Promise<void> {
-  rotateEarth = true; activeEpochTdb = 0;
-  if (renderer.kind !== "webgpu") return;
-  renderer.setSceneScale(R0);
-  renderer.setCentralBody(R_EARTH, "EARTH", BODY.EARTH.polar_radius);
-  const v0 = Math.sqrt(MU_EARTH / R0);
-  const i = (INCLINATION_DEG * Math.PI) / 180;
-  const period = 2 * Math.PI * Math.sqrt((R0 * R0 * R0) / MU_EARTH);
-  const duration = j2 ? 8 * period : period;
-  const steps = j2 ? 1600 : 400;
-
-  setStatus(`propagating LEO${j2 ? " + J2 (8 orbits)" : ""}…`);
-  const data = await propagate({
-    state: { r: [R0, 0, 0], v: [0, v0 * Math.cos(i), v0 * Math.sin(i)] },
-    duration_s: duration,
-    steps,
-    mu: MU_EARTH,
-    j2_enabled: j2,
-    body_radius: R_EARTH,
-  });
-  paintTrajectory(statesToPositions(data.states));
-  setActiveTrajectory(data.t, data.states);
-  setStatus(j2
-    ? `LEO + J2: ${data.states.length} samples over ${(duration / 60).toFixed(0)} min — note nodal regression`
-    : `LEO: ${data.states.length} samples over one period (${period.toFixed(0)} s)`);
-  finalizeDemo({});
-}
-
-async function showLaunch(renderer: Renderer): Promise<void> {
-  rotateEarth = true; activeEpochTdb = 0;
-  if (renderer.kind !== "webgpu") return;
-  renderer.setSceneScale(R_EARTH);
-  renderer.setCentralBody(R_EARTH, "EARTH", BODY.EARTH.polar_radius);
-
-  setStatus("running launch sim…");
-  const data = await runLaunch();
-  const positions = statesToPositions(data.states);
-
-  const N = data.states.length;
-  const colors = new Float32Array(N * 3);
-  for (let i = 0; i < N; i++) {
-    let r = 1.0, g = 0.55, b = 0.18;
-    if (i > data.burnout_index) { r = 1.0; g = 0.92; b = 0.45; }
-    if (i > data.circularization_index) { r = 0.55; g = 0.85; b = 1.0; }
-    colors[i * 3 + 0] = r;
-    colors[i * 3 + 1] = g;
-    colors[i * 3 + 2] = b;
-  }
-  paintTrajectory(positions, colors);
-  setActiveTrajectory(data.t, data.states);
-  setStatus(
-    `Launch demo: burnout T+${data.burnout_time_s.toFixed(0)}s, ` +
-    `Δv_circ=${data.circularization_dv_m_s.toFixed(0)} m/s, ` +
-    `final orbit ${data.final_periapsis_km.toFixed(0)} × ${data.final_apoapsis_km.toFixed(0)} km`,
-  );
-  finalizeDemo({});
-}
-
-/** Hohmann LEO→GEO. Three phases displayed:
- *  green (1 LEO orbit) → amber (half transfer ellipse) → cyan (1 GEO orbit). */
-async function showHohmann(renderer: Renderer): Promise<void> {
-  rotateEarth = true; activeEpochTdb = 0;
-  if (renderer.kind !== "webgpu") return;
-
-  const r_leo = R_EARTH + 400e3;       // 400 km LEO
-  const r_geo = 42_164e3;              // GEO
-
-  renderer.setSceneScale(r_geo);
-  renderer.setCentralBody(R_EARTH, "EARTH", BODY.EARTH.polar_radius);
-
-  setStatus("solving Hohmann transfer…");
-  const ho = await optimizeHohmann({ r1_m: r_leo, r2_m: r_geo, mu: MU_EARTH });
-
-  // 1 LEO period for context + half-transfer + 1 GEO period.
-  const T_leo  = 2 * Math.PI * Math.sqrt(r_leo ** 3 / MU_EARTH);
-  const T_geo  = 2 * Math.PI * Math.sqrt(r_geo ** 3 / MU_EARTH);
-  const t_dv1  = T_leo;
-  const t_dv2  = T_leo + ho.transfer_time_s;
-  const t_end  = t_dv2 + T_geo;
-  const v_leo  = Math.sqrt(MU_EARTH / r_leo);
-
-  // Start at (r_leo, 0, 0) moving in +Y. Prograde RIC = +in-track.
-  const data = await propagate({
-    state: { r: [r_leo, 0, 0], v: [0, v_leo, 0] },
-    duration_s: t_end,
-    steps: 1200,
-    mu: MU_EARTH,
-    body_radius: R_EARTH,
-    maneuvers: [
-      { t_offset_s: t_dv1, dv_ric: [0, ho.dv1_m_s, 0] },
-      { t_offset_s: t_dv2, dv_ric: [0, ho.dv2_m_s, 0] },
-    ],
-  });
-
-  const positions = statesToPositions(data.states);
-  const colors = colorByPhases(
-    data.t,
-    [0, t_dv1, t_dv2],
-    [C_DEPART, C_TRANSFER, C_ARRIVE],
-  );
-  paintTrajectory(positions, colors);
-  setActiveTrajectory(data.t, data.states);
-
-  setStatus(
-    `Hohmann LEO(400 km)→GEO  ` +
-    `Δv₁=${(ho.dv1_m_s / 1000).toFixed(2)} km/s · ` +
-    `Δv₂=${(ho.dv2_m_s / 1000).toFixed(2)} km/s · ` +
-    `Δv_total=${(ho.dv_total_m_s / 1000).toFixed(2)} km/s · ` +
-    `TOF=${(ho.transfer_time_s / 3600).toFixed(2)} h`,
-  );
-  finalizeDemo({});
-}
-
-/** Lambert intercept: depart from a 500 km circular orbit, arrive at a target
- *  point on a 4 000 km circular orbit 120° downrange after a chosen TOF. */
-async function showLambert(renderer: Renderer): Promise<void> {
-  rotateEarth = true; activeEpochTdb = 0;
-  if (renderer.kind !== "webgpu") return;
-
-  const r_dep = R_EARTH + 500e3;
-  const r_arr = R_EARTH + 4_000e3;
-  const transfer_angle_deg = 120;
-  const tof_s = 4 * 60 * 60;          // 4 h
-
-  renderer.setSceneScale(r_arr * 1.2);
-  renderer.setCentralBody(R_EARTH, "EARTH", BODY.EARTH.polar_radius);
-
-  setStatus("solving Lambert problem…");
-
-  const cos_a = Math.cos((transfer_angle_deg * Math.PI) / 180);
-  const sin_a = Math.sin((transfer_angle_deg * Math.PI) / 180);
-  const r1: Vec3 = [r_dep, 0, 0];
-  const r2: Vec3 = [r_arr * cos_a, r_arr * sin_a, 0];
-
-  const lb = await optimizeLambert({
-    r1_m: r1,
-    r2_m: r2,
-    tof_s,
-    mu: MU_EARTH,
-  });
-  if (!lb.converged) { setStatus("Lambert did not converge"); return; }
-
-  // Velocities on each circular orbit (departure + arrival) — needed to size
-  // the Δv arrows and to extend the visible orbit for context.
-  const v_dep_circ = Math.sqrt(MU_EARTH / r_dep);
-  const v_arr_circ = Math.sqrt(MU_EARTH / r_arr);
-  // Circular velocity at the arrival point (perpendicular to radial in +z plane).
-  const v_arr_dir: Vec3 = [-Math.sin((transfer_angle_deg * Math.PI) / 180) * v_arr_circ,
-                            Math.cos((transfer_angle_deg * Math.PI) / 180) * v_arr_circ,
-                            0];
-
-  // Δv at departure: lambert.v1 − circular velocity at r1 = (0, v_dep_circ, 0).
-  const dv1: Vec3 = [lb.v1_m_s[0], lb.v1_m_s[1] - v_dep_circ, lb.v1_m_s[2]];
-  // Δv at arrival: circular velocity at r2 − lambert.v2.
-  const dv2: Vec3 = [v_arr_dir[0] - lb.v2_m_s[0],
-                     v_arr_dir[1] - lb.v2_m_s[1],
-                     v_arr_dir[2] - lb.v2_m_s[2]];
-
-  // Phase 1: half of the departure circle for context.
-  const T_dep = 2 * Math.PI * Math.sqrt(r_dep ** 3 / MU_EARTH);
-  const T_arr = 2 * Math.PI * Math.sqrt(r_arr ** 3 / MU_EARTH);
-  // Total span: 1/2 departure orbit + transfer + 1/2 arrival orbit.
-  const t_dv1 = T_dep * 0.5;
-  const t_dv2 = t_dv1 + tof_s;
-  const t_end = t_dv2 + T_arr * 0.5;
-
-  // Convert inertial Δv → RIC at the manoeuvre instant.
-  // At t_dv1 the spacecraft is on a circular orbit through r1 with v = (0, v_dep_circ, 0)
-  // returning to (r_dep, 0, 0). At that point R̂=+x, Î=+y, Ĉ=+z.
-  const dv1_ric: Vec3 = [dv1[0], dv1[1], dv1[2]];
-  // At t_dv2 the spacecraft is at r2 with Lambert velocity v2. R̂=r2/|r2|, Î=Ĉ×R̂.
-  const r2n = Math.hypot(r2[0], r2[1], r2[2]);
-  const r_hat: Vec3 = [r2[0] / r2n, r2[1] / r2n, r2[2] / r2n];
-  // Both r2 and the velocity lie in the xy plane → Ĉ = +Z. Î = Ĉ × R̂ is the
-  // in-plane perpendicular rotated 90° CCW from R̂.
-  const c_hat: Vec3 = [0, 0, 1];
-  const i_hat: Vec3 = [
-    c_hat[1] * r_hat[2] - c_hat[2] * r_hat[1],
-    c_hat[2] * r_hat[0] - c_hat[0] * r_hat[2],
-    c_hat[0] * r_hat[1] - c_hat[1] * r_hat[0],
-  ];
-  const dv2_ric: Vec3 = [
-    dv2[0] * r_hat[0] + dv2[1] * r_hat[1] + dv2[2] * r_hat[2],
-    dv2[0] * i_hat[0] + dv2[1] * i_hat[1] + dv2[2] * i_hat[2],
-    dv2[0] * c_hat[0] + dv2[1] * c_hat[1] + dv2[2] * c_hat[2],
-  ];
-
-  const data = await propagate({
-    state: { r: [r_dep, 0, 0], v: [0, v_dep_circ, 0] },
-    duration_s: t_end,
-    steps: 1200,
-    mu: MU_EARTH,
-    body_radius: R_EARTH,
-    maneuvers: [
-      { t_offset_s: t_dv1, dv_ric: dv1_ric },
-      { t_offset_s: t_dv2, dv_ric: dv2_ric },
-    ],
-  });
-
-  const positions = statesToPositions(data.states);
-  const colors = colorByPhases(
-    data.t,
-    [0, t_dv1, t_dv2],
-    [C_DEPART, C_TRANSFER, C_ARRIVE],
-  );
-  paintTrajectory(positions, colors);
-  setActiveTrajectory(data.t, data.states);
-
-  const dv1_mag = Math.hypot(dv1[0], dv1[1], dv1[2]);
-  const dv2_mag = Math.hypot(dv2[0], dv2[1], dv2[2]);
-  setStatus(
-    `Lambert 500→4000 km, Δν=${transfer_angle_deg}°, TOF=${(tof_s / 3600).toFixed(1)}h · ` +
-    `Δv₁=${(dv1_mag / 1000).toFixed(2)} km/s · ` +
-    `Δv₂=${(dv2_mag / 1000).toFixed(2)} km/s · ` +
-    `Δv_total=${((dv1_mag + dv2_mag) / 1000).toFixed(2)} km/s · ` +
-    `solver: ${lb.converged ? "converged" : "diverged"}`,
-  );
-  finalizeDemo({});
-}
-
-/** Cislunar demo: Earth-Moon Lambert transfer.
- *
- *  Loads a 200-km LEO initial state, queries the Moon's ephemeris at a fixed
- *  demo epoch via SPICE, solves Lambert for a ~3.5-day transfer to that
- *  position, applies the TLI Δv as an impulsive RIC maneuver, propagates with
- *  J2 + third-body Moon active, and renders the Moon at its inertial position.
- *  Requires SPICE kernels — bail with a hint if `/spice/state` is unavailable. */
-async function showCislunar(renderer: Renderer): Promise<void> {
-  rotateEarth = true; activeEpochTdb = 0;
-  if (renderer.kind !== "webgpu") return;
-  setStatus("setting up cislunar TLI demo…");
-
-  const utc = "2026-01-01T00:00:00";
-  let moonR: Vec3;
-  try {
-    const moon = await spiceState("MOON", utc, "EARTH", "J2000");
-    moonR = moon.r;
-  } catch {
-    setStatus("SPICE kernels unavailable — run `pixi run kernels` first");
-    return;
-  }
-
-  const r_leo = R_EARTH + 200e3;
-  const v_leo = Math.sqrt(MU_EARTH / r_leo);
-  const tof_s = 3.5 * 86400;  // 3.5 d to lunar SOI
-
-  const lb = await optimizeLambert({
-    r1_m: [r_leo, 0, 0],
-    r2_m: moonR,
-    tof_s,
-    mu: MU_EARTH,
-  });
-  if (!lb.converged) {
-    setStatus("Lambert diverged for cislunar setup");
-    return;
-  }
-
-  // Δv1 in inertial.  At t=0 the local RIC frame is R̂=+X, Î=+Y, Ĉ=+Z so
-  // ECI Δv = RIC Δv element-wise — load it directly as a RIC maneuver.
-  const dv1: Vec3 = [
-    lb.v1_m_s[0],
-    lb.v1_m_s[1] - v_leo,
-    lb.v1_m_s[2],
-  ];
-
-  editorState.body = "EARTH";
-  editorState.rx = r_leo; editorState.ry = 0; editorState.rz = 0;
-  editorState.vx = 0; editorState.vy = v_leo; editorState.vz = 0;
-  editorState.duration_s = tof_s;
-  editorState.steps = 1200;
-  editorState.j2 = true; editorState.jn_max = 2;
-  editorState.third_body_moon = true;
-  editorState.third_body_sun = false;
-  editorState.drag = false; editorState.srp = false;
-  editorState.initial_mass_kg = 5000;
-  editorState.maneuvers = [{
-    kind: "impulsive",
-    t_offset_s: 60,
-    dv_r: dv1[0], dv_i: dv1[1], dv_c: dv1[2],
-    duration_s: 300, thrust_n: 1000, isp_s: 300,
-    dir_r: 0, dir_i: 1, dir_c: 0,
-  }];
-  fillIc();
-  fillPerturbations();
-  renderManeuverList();
-  await applyEditor(renderer);
-
-  const dvMag = Math.hypot(dv1[0], dv1[1], dv1[2]);
-  const moonRangeKm = Math.hypot(moonR[0], moonR[1], moonR[2]) / 1000;
-  setStatus(
-    `Cislunar TLI: |Δv|=${(dvMag / 1000).toFixed(3)} km/s · ` +
-    `TOF=${(tof_s / 86400).toFixed(1)} d · Moon @ ${moonRangeKm.toFixed(0)} km · ` +
-    `J2 + 3rd-body Moon active`,
-  );
-  finalizeDemo({});
-}
-
-/** CR3BP Earth–Moon Lagrange demo (Phase 4).
- *
- *  Fetches the five Lagrange points for the EM system, renders them as amber
- *  ✕ markers in the synodic frame, propagates a small trajectory near L1 for
- *  ~2 dimensionless units (≈9 days in EM units), and reports the worst-case
- *  Jacobi drift as a free integration-error diagnostic.  Works without SPICE
- *  — the synodic frame here is the canonical non-dimensional CR3BP frame, not
- *  the SPICE-derived one, so the demo runs on any installation. */
-async function showCr3bp(renderer: Renderer): Promise<void> {
-  if (renderer.kind !== "webgpu") return;
-  setStatus("solving CR3BP Earth–Moon Lagrange points…");
-  rotateEarth = false;
-
-  // Length scale = EM mean distance (m), matching backend EM_LENGTH_M.
-  const L_M = 384_400_000;
-
-  let L;
-  try {
-    L = await cr3bpLagrange({ system: "EARTH_MOON" });
-  } catch (e) {
-    setStatus(`cr3bp/lagrange error: ${(e as Error).message}`);
-    return;
-  }
-
-  // Scene scale: span the EM system out to L2 + margin.
-  renderer.setSceneScale(1.4 * L_M);
-  // No central body — synodic frame has the barycenter at origin and two
-  // primaries at known offsets; render Earth + Moon as central / secondary.
-  renderer.setCentralBody(BODY.EARTH.radius, "EARTH", BODY.EARTH.polar_radius);  // Earth at (−μ, 0)
-  // The renderer puts the central body at (0,0,0); to keep the synodic
-  // convention pretty we draw both primaries explicitly.  Earth wireframe at
-  // the origin is "close enough" to (−μ, 0) at our zoom; render Moon at
-  // (1−μ, 0) for the secondary.
-  renderer.setSecondaryBody([(1 - L.mu) * L_M - (-L.mu) * L_M, 0, 0], 1_737_400);
-
-  // Propagate a small kick from near L1.  Choose a state that produces a
-  // visible looping trajectory without escaping; the Jacobi drift over the
-  // integration is reported in the status line.
-  const x0 = L.L1[0] - 0.005;
-  let traj;
-  try {
-    traj = await cr3bpPropagate({
-      state: [x0, 0, 0, 0, 0.01, 0],
-      t_span: [0, 6.0],
-      mu: L.mu,
-      steps: 1200,
-    });
-  } catch (e) {
-    setStatus(`cr3bp/propagate error: ${(e as Error).message}`);
-    return;
-  }
-
-  // Build positions buffer (scaled to SI).
-  const N = traj.states.length;
-  const positions = new Float32Array(N * 3);
-  for (let i = 0; i < N; i++) {
-    positions[i * 3 + 0] = traj.states[i]![0]! * L_M;
-    positions[i * 3 + 1] = traj.states[i]![1]! * L_M;
-    positions[i * 3 + 2] = traj.states[i]![2]! * L_M;
-  }
-  paintTrajectory(positions);
-
-  // Build a synthetic states-with-velocity array so the scrubber can drive
-  // the RIC marker and altitude chart.
-  const statesSi: number[][] = traj.states.map(s => [
-    s[0]! * L_M, s[1]! * L_M, s[2]! * L_M,
-    s[3]! * L_M * EM_MEAN_MOTION_RAD_S,
-    s[4]! * L_M * EM_MEAN_MOTION_RAD_S,
-    s[5]! * L_M * EM_MEAN_MOTION_RAD_S,
-  ]);
-  setActiveTrajectory(traj.t.map(t => t * EM_TIME_UNIT_S), statesSi);
-
-  // Lagrange markers — set after setActiveTrajectory (which clears them).
-  const toSI = (p: Vec3): Vec3 => [p[0] * L_M, p[1] * L_M, p[2] * L_M];
-  renderer.setLagrangePoints([
-    { position: toSI(L.L1), label: "L1" },
-    { position: toSI(L.L2), label: "L2" },
-    { position: toSI(L.L3), label: "L3" },
-    { position: toSI(L.L4), label: "L4" },
-    { position: toSI(L.L5), label: "L5" },
-  ]);
-
-  // Jacobi drift diagnostic.
-  let cMin = Infinity, cMax = -Infinity;
-  for (const c of traj.jacobi) {
-    if (c < cMin) cMin = c;
-    if (c > cMax) cMax = c;
-  }
-  const drift = cMax - cMin;
-  setStatus(
-    `CR3BP EM Lagrange: μ=${L.mu.toExponential(3)}, ` +
-    `L1=${L.L1[0].toFixed(4)}, L2=${L.L2[0].toFixed(4)}, L3=${L.L3[0].toFixed(4)} · ` +
-    `Jacobi drift=${drift.toExponential(2)} over ${N} samples`,
-  );
-  finalizeDemo({});
-}
-
-/** Phase 4.7 — L1 Lyapunov orbit + its unstable manifold (Earth-side branch).
- *
- *  Pipeline:
- *    1. /cr3bp/periodic-orbit   → converged Lyapunov IC + period (planar L1)
- *    2. /cr3bp/propagate        → trajectory over one period (rendered orbit)
- *    3. /cr3bp/manifold         → unstable manifold − branch (interior-bound)
- *  Renders everything in the rotating EM synodic frame: Earth at origin,
- *  Moon at +d_em, periodic orbit as a closed loop around L1, manifold tubes
- *  fanning out toward Earth — the classic Conley–McGehee transit corridor. */
-async function showLyapunovManifold(renderer: Renderer): Promise<void> {
-  if (renderer.kind !== "webgpu") return;
-  setStatus("computing L1 planar Lyapunov orbit…");
-  rotateEarth = false;
-
-  const L_M = EM_LENGTH_M;
-
-  // 1. Differential correction.
-  let orbit;
-  try {
-    orbit = await cr3bpPeriodicOrbit({ family: "lyapunov", L_point: 1, Ax: 0.02 });
-  } catch (e) {
-    setStatus(`periodic-orbit error: ${(e as Error).message}`);
-    return;
-  }
-
-  // 2. Propagate the orbit and 3. compute the manifold concurrently.
-  setStatus(`L1 Lyapunov: T=${orbit.period.toFixed(3)}, C=${orbit.jacobi.toFixed(4)} — computing manifold…`);
-  let propResp, manResp;
-  try {
-    [propResp, manResp] = await Promise.all([
-      cr3bpPropagate({
-        state: orbit.state0,
-        t_span: [0, orbit.period],
-        mu: orbit.mu,
-        steps: 600,
-      }),
-      cr3bpManifold({
-        orbit_state: orbit.state0,
-        period: orbit.period,
-        mu: orbit.mu,
-        direction: "unstable",
-        branch: "-",       // − branch points back toward Earth from L1
-        n_samples: 30,
-        duration: 4.0,
-        steps: 200,
-      }),
-    ]);
-  } catch (e) {
-    setStatus(`manifold error: ${(e as Error).message}`);
-    return;
-  }
-
-  // Scene scale spans the L1 → Moon corridor with a margin.
-  renderer.setSceneScale(1.4 * L_M);
-  renderer.setCentralBody(BODY.EARTH.radius, "EARTH", BODY.EARTH.polar_radius);
-
-  // Earth-centric synodic view: barycentric x + μ·d_em shift.
-  const xShift = EM_MU_FRONTEND * L_M;
-  const orbitPositions = new Float32Array(propResp.states.length * 3);
-  for (let i = 0; i < propResp.states.length; i++) {
-    orbitPositions[i * 3 + 0] = propResp.states[i]![0]! * L_M + xShift;
-    orbitPositions[i * 3 + 1] = propResp.states[i]![1]! * L_M;
-    orbitPositions[i * 3 + 2] = propResp.states[i]![2]! * L_M;
-  }
-  paintTrajectory(orbitPositions);
-
-  // Build manifold-tube positions in the same Earth-centric synodic frame.
-  const tubes: Float32Array<ArrayBuffer>[] = [];
-  for (const tube of manResp.trajectories) {
-    if (tube.length < 2) continue;
-    const arr = new Float32Array(tube.length * 3);
-    for (let i = 0; i < tube.length; i++) {
-      arr[i * 3 + 0] = tube[i]![0]! * L_M + xShift;
-      arr[i * 3 + 1] = tube[i]![1]! * L_M;
-      arr[i * 3 + 2] = tube[i]![2]! * L_M;
-    }
-    tubes.push(arr);
-  }
-  renderer.setManifoldTubes(tubes);
-
-  // Static landmarks in the synodic frame.
-  renderer.setSecondaryBody([L_M, 0, 0], BODY.MOON.radius);
-  latestMoonR = [L_M, 0, 0];
-  moonTrackT = null; moonTrackR = null;
-
-  // Lagrange-point ✕ markers at synodic positions (Earth-centric shift).
-  const L = await cr3bpLagrange({ system: "EARTH_MOON" });
-  const toSI = (p: [number, number, number]): [number, number, number] =>
-    [p[0] * L_M + xShift, p[1] * L_M, p[2] * L_M];
-  // (defer setLagrangePoints until after setActiveTrajectory clears them)
-
-  // Scrubber needs a synthetic states-with-velocity for the orbit.
-  const n = EM_MEAN_MOTION_RAD_S;
-  const statesSi: number[][] = propResp.states.map(s => [
-    s[0]! * L_M + xShift, s[1]! * L_M, s[2]! * L_M,
-    s[3]! * L_M * n, s[4]! * L_M * n, s[5]! * L_M * n,
-  ]);
-  setActiveTrajectory(propResp.t.map(t => t * EM_TIME_UNIT_S), statesSi);
-
-  renderer.setLagrangePoints([
-    { position: toSI(L.L1), label: "L1" },
-    { position: toSI(L.L2), label: "L2" },
-    { position: toSI(L.L3), label: "L3" },
-    { position: toSI(L.L4), label: "L4" },
-    { position: toSI(L.L5), label: "L5" },
-  ]);
-  refreshCameraTarget();
-
-  setStatus(
-    `L1 Lyapunov + unstable manifold (− branch): ` +
-    `Ax=0.02 nd · T=${orbit.period.toFixed(3)} · C=${orbit.jacobi.toFixed(4)} · ` +
-    `${tubes.length}/${manResp.trajectories.length} tubes rendered · DC ${orbit.dc_iterations} iter`,
-  );
-  finalizeDemo({});
-}
-
-
-/** Phase 4.8 — Weak Stability Boundary diagnostic.
- *
- *  Sweeps a grid of (altitude, angle) initial conditions in low lunar orbit,
- *  propagates each backward in time, and classifies as captured (stayed near
- *  the Moon for the integration window) or escaped (came in from infinity).
- *  Renders captured ICs as green dots and escapes as faint red dots, plotted
- *  in the EM synodic frame so the Moon is stationary on +x. */
-async function showWsb(renderer: Renderer): Promise<void> {
-  if (renderer.kind !== "webgpu") return;
-  setStatus("computing WSB capture/escape grid…");
-  rotateEarth = false;
-
-  // Coarse grid: 6 altitudes × 12 angles = 72 propagations.  Tight enough
-  // to see the WSB filament without overloading the backend.
-  const altitudes_m = [50e3, 200e3, 500e3, 1_000e3, 2_000e3, 5_000e3];
-  const angles_rad: number[] = [];
-  for (let i = 0; i < 12; i++) angles_rad.push((i / 12) * 2 * Math.PI);
-
-  let res;
-  try {
-    res = await cr3bpWsb({ altitudes_m, angles_rad, duration: 4.0 });
-  } catch (e) {
-    setStatus(`wsb error: ${(e as Error).message}`);
-    return;
-  }
-
-  // Scene set-up: Earth-centric synodic, Moon as the static landmark.
-  const L_M = EM_LENGTH_M;
-  const xShift = EM_MU_FRONTEND * L_M;
-  renderer.setSceneScale(1.4 * L_M);
-  renderer.setCentralBody(BODY.EARTH.radius, "EARTH", BODY.EARTH.polar_radius);
-  renderer.setSecondaryBody([L_M, 0, 0], BODY.MOON.radius);
-  latestMoonR = [L_M, 0, 0];
-  moonTrackT = null; moonTrackR = null;
-
-  // Encode each grid cell as a tiny "trajectory" of two points (a short
-  // segment) so the existing manifold-tubes infrastructure can render the
-  // diagnostic in one upload.
-  const captured: Float32Array<ArrayBuffer>[] = [];
-  const escaped: Float32Array<ArrayBuffer>[] = [];
-  const moonX = (1.0 - EM_MU_FRONTEND) * L_M + xShift;  // Moon in Earth-centric synodic
-  for (let i = 0; i < altitudes_m.length; i++) {
-    const r_m = BODY.MOON.radius + altitudes_m[i]!;
-    for (let j = 0; j < angles_rad.length; j++) {
-      const theta = angles_rad[j]!;
-      const px = moonX + r_m * Math.cos(theta);
-      const py = r_m * Math.sin(theta);
-      // Tiny radial spur so the renderer has a non-degenerate segment.
-      const spur = 0.0035 * L_M;
-      const seg = new Float32Array([
-        px, py, 0,
-        px + spur * Math.cos(theta), py + spur * Math.sin(theta), 0,
-      ]);
-      const cls = res.grid[i]![j]!;
-      if (cls === 1) captured.push(seg);
-      else if (cls === 0) escaped.push(seg);
-    }
-  }
-  // Two-pass render: escaped (dim) first via main trajectory buffer, then
-  // captured (bright violet) via the manifold-tubes pass on top.
-  // For simplicity reuse the manifold-tubes infrastructure with a colour
-  // override per call.
-  renderer.setManifoldTubes(captured, [0.30, 1.00, 0.40]);   // bright green
-  // Plot escapes as a single "trajectory" by concatenating segments — they're
-  // already short, so the polyline interpretation just draws each in sequence.
-  // (We could split them up, but for a coarse diagnostic the visual is fine.)
-  if (escaped.length > 0) {
-    let total = 0;
-    for (const e of escaped) total += e.length;
-    const merged = new Float32Array(total);
-    let o = 0;
-    for (const e of escaped) { merged.set(e, o); o += e.length; }
-    renderer.drawTrajectory(merged);
-  } else {
-    // No escapes: draw the periapsis circle around the Moon as a context cue.
-    const ring = new Float32Array(64 * 3);
-    for (let k = 0; k < 64; k++) {
-      const t = (k / 63) * 2 * Math.PI;
-      const r = BODY.MOON.radius + altitudes_m[0]!;
-      ring[k * 3] = moonX + r * Math.cos(t);
-      ring[k * 3 + 1] = r * Math.sin(t);
-      ring[k * 3 + 2] = 0;
-    }
-    renderer.drawTrajectory(ring);
-  }
-
-  // Synthetic single-state "trajectory" so the scrubber doesn't complain.
-  setActiveTrajectory([0], [[moonX, 0, 0, 0, 0, 0]]);
-
-  // Lagrange-point ✕ markers at synodic positions for context.
-  const L = await cr3bpLagrange({ system: "EARTH_MOON" });
-  const toSI = (p: [number, number, number]): [number, number, number] =>
-    [p[0] * L_M + xShift, p[1] * L_M, p[2] * L_M];
-  renderer.setLagrangePoints([
-    { position: toSI(L.L1), label: "L1" },
-    { position: toSI(L.L2), label: "L2" },
-  ]);
-  refreshCameraTarget();
-
-  const totalCells = altitudes_m.length * angles_rad.length;
-  setStatus(
-    `WSB diagnostic: ${captured.length}/${totalCells} captured · ` +
-    `${escaped.length}/${totalCells} escaped · ` +
-    `${totalCells - captured.length - escaped.length} failed/uncertain`,
-  );
-  // WSB is a static diagnostic — no time evolution to play through, just open
-  // the editor so users can see / tweak the panel inputs.
-  finalizeDemo({ speed: 1 });
-}
 
 
 // --------------------------------------------------------------------------- //
@@ -2279,8 +1645,24 @@ async function runWsbPanel(renderer: Renderer): Promise<void> {
 //  Launch config panel (in-editor).
 // --------------------------------------------------------------------------- //
 
+/** Populate the launch-panel site dropdown from the shared spaceport library
+ *  so picking a pad here resolves to the same coordinates the backend uses. */
+function populateLaunchSiteDropdown(): void {
+  const sel = document.getElementById("lc-site") as HTMLSelectElement | null;
+  if (!sel || sel.options.length > 0) return;
+  for (const port of SPACEPORTS) {
+    const opt = document.createElement("option");
+    opt.value = port.id;
+    opt.textContent = port.name;
+    opt.title = `Lat ${port.lat_deg.toFixed(3)}°, lon ${port.lon_deg.toFixed(3)}°, alt ${port.altitude_m} m`;
+    sel.appendChild(opt);
+  }
+  sel.value = "ksc-39a";
+}
+
 async function fillLaunchDefaults(): Promise<void> {
   try {
+    populateLaunchSiteDropdown();
     const cfg = await launchDefaultConfig();
     (document.getElementById("lc-dry") as HTMLInputElement).value = String(cfg.vehicle.dry_mass_kg);
     (document.getElementById("lc-prop") as HTMLInputElement).value = String(cfg.vehicle.prop_mass_kg);
@@ -2292,6 +1674,9 @@ async function fillLaunchDefaults(): Promise<void> {
     (document.getElementById("lc-ptarget") as HTMLInputElement).value = String(cfg.pitch_target_alt_m ?? 100_000);
     (document.getElementById("lc-pdeg") as HTMLInputElement).value = String(cfg.pitch_target_deg ?? 88);
     (document.getElementById("lc-coast") as HTMLInputElement).value = String(cfg.coast_after_burnout_s ?? 200);
+    if (cfg.site_id) (document.getElementById("lc-site") as HTMLSelectElement).value = cfg.site_id;
+    (document.getElementById("lc-azimuth") as HTMLInputElement).value = String(cfg.azimuth_deg ?? 90);
+    (document.getElementById("lc-spin") as HTMLInputElement).checked = cfg.use_earth_rotation !== false;
   } catch (e) {
     (document.getElementById("lc-info") as HTMLElement).textContent =
       `defaults unavailable: ${(e as Error).message}`;
@@ -2302,6 +1687,7 @@ async function runLaunchPanel(renderer: Renderer): Promise<void> {
   const n = (id: string) => parseFloat((document.getElementById(id) as HTMLInputElement).value);
   const info = document.getElementById("lc-info")!;
   info.textContent = "running launch sim…";
+  const site_id = (document.getElementById("lc-site") as HTMLSelectElement | null)?.value || "ksc-39a";
   const cfg: LaunchConfig = {
     vehicle: {
       dry_mass_kg: n("lc-dry"),
@@ -2311,12 +1697,19 @@ async function runLaunchPanel(renderer: Renderer): Promise<void> {
       drag_area_m2: n("lc-darea"),
       drag_cd: n("lc-cd"),
     },
+    site_id,
+    azimuth_deg: n("lc-azimuth"),
+    use_earth_rotation: (document.getElementById("lc-spin") as HTMLInputElement).checked,
+    t0_tdb: editorState.t0_tdb,
     pitch_start_alt_m: n("lc-pstart"),
     pitch_target_alt_m: n("lc-ptarget"),
     pitch_target_deg: n("lc-pdeg"),
     coast_after_burnout_s: n("lc-coast"),
   };
   const res = await runLaunchConfig(cfg);
+  // Stash the J2000 trajectory so a later view-frame switch can re-project
+  // it through ECEF -- the launch is most readable in the Earth-fixed view.
+  latestJ2000Traj = { t: res.t, states: res.states, t0_tdb: editorState.t0_tdb };
   const positions = statesToPositions(res.states);
   renderer.setSceneScale(Math.max(BODY.EARTH.radius * 1.2, 1e7));
   renderer.setCentralBody(BODY.EARTH.radius, "EARTH", BODY.EARTH.polar_radius);
@@ -2327,7 +1720,8 @@ async function runLaunchPanel(renderer: Renderer): Promise<void> {
   redrawFooterChart();
   info.textContent =
     `burnout @ ${res.burnout_time_s.toFixed(0)}s · circ Δv ${res.circularization_dv_m_s.toFixed(1)} m/s · ` +
-    `${res.final_periapsis_km.toFixed(0)}×${res.final_apoapsis_km.toFixed(0)} km`;
+    `${res.final_periapsis_km.toFixed(0)}×${res.final_apoapsis_km.toFixed(0)} km · ` +
+    `pad ${site_id} az ${cfg.azimuth_deg?.toFixed(0)}°`;
 }
 
 // --------------------------------------------------------------------------- //
@@ -2598,24 +1992,8 @@ async function main(): Promise<void> {
     spiceBadge.title = (e as Error).message;
   }
 
-  const wire = (
-    btn: HTMLButtonElement,
-    fn: () => Promise<void>,
-  ): void => {
-    btn.addEventListener("click", () => {
-      selectButton(btn);
-      fn().catch((e) => setStatus(`error: ${(e as Error).message}`));
-    });
-  };
-  wire(btnLeo,     () => showLeo(renderer, false));
-  wire(btnLeoJ2,   () => showLeo(renderer, true));
-  wire(btnLaunch,  () => showLaunch(renderer));
-  wire(btnHohmann, () => showHohmann(renderer));
-  wire(btnLambert, () => showLambert(renderer));
-  wire(btnCislunar, () => showCislunar(renderer));
-  wire(btnCr3bp,    () => showCr3bp(renderer));
-  wire(btnManifold, () => showLyapunovManifold(renderer));
-  wire(btnWsb,      () => showWsb(renderer));
+  // Legacy `show*` demo bindings removed -- all canned scenarios now run
+  // through the editor's Demo dropdown.  See `web/src/demos/`.
 
   // Maneuver-editor toggle + initial population.
   resetEditor();
@@ -2872,7 +2250,15 @@ async function main(): Promise<void> {
       runSolver(renderer).catch((e) => setStatus(`solver error: ${(e as Error).message}`));
     });
 
-  await showLeo(renderer, false);
+  // Boot scenario: ISS-like LEO from the demo registry, so the very first
+  // render matches what the user gets by re-selecting it.
+  try {
+    const scenario = await DEMOS[0]!.build();
+    applyScenario(scenario);
+    await applyEditor(renderer);
+  } catch (e) {
+    setStatus(`boot demo failed: ${(e as Error).message}`);
+  }
 
   const sock = new SimSocket(
     `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`,

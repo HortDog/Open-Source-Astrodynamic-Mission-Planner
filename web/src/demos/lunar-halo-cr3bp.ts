@@ -22,7 +22,7 @@ export const DEMO_LUNAR_HALO_CR3BP: Demo = {
       cr_mu: EM_MU,
       cr_tfin: 3 * orbit.period,   // three full revolutions
       duration_s: 0,                // CR3BP path ignores duration_s; uses cr_tfin
-      steps: 1500,
+      steps: 5000,
       integrator: "verlet",
       view_frame: "EM_SYNODIC",
     };

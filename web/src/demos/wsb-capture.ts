@@ -23,7 +23,7 @@ export const DEMO_WSB_CAPTURE: Demo = {
       cr_mu: EM_MU,
       cr_tfin: 8.0,
       duration_s: 0,
-      steps: 2000,
+      steps: 6000,
       integrator: "verlet",
       view_frame: "EM_SYNODIC",
     };

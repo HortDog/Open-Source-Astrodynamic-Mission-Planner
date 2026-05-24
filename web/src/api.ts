@@ -225,6 +225,14 @@ export async function runLaunch(): Promise<LaunchResponse> {
   return r.json();
 }
 
+export type LaunchSite = {
+  id?: string;
+  name?: string;
+  lat_deg: number;
+  lon_deg: number;
+  altitude_m: number;
+};
+
 export type LaunchConfig = {
   vehicle: {
     dry_mass_kg: number;
@@ -234,10 +242,17 @@ export type LaunchConfig = {
     drag_area_m2?: number;
     drag_cd?: number;
   };
+  /** Launch site -- either an inline `site` block or a `site_id` (e.g. "ksc-39a") that resolves to a built-in SPACEPORTS entry. */
+  site?: LaunchSite;
+  site_id?: string;
+  azimuth_deg?: number;
+  use_earth_rotation?: boolean;
+  t0_tdb?: number;
   pitch_start_alt_m?: number;
   pitch_target_alt_m?: number;
   pitch_target_deg?: number;
   coast_after_burnout_s?: number;
+  min_samples?: number;
 };
 
 export async function launchDefaultConfig(): Promise<LaunchConfig> {

@@ -35,7 +35,7 @@ export const DEMO_CISLUNAR_TLI: Demo = {
       r: r1, v: [0, v_dep_circ, 0],
       duration_s: TOF_S * 1.05,
       t0_tdb: utcToTdbSeconds(TLI_EPOCH),
-      steps: 1500,
+      steps: 5000,
       integrator: "dop853",
       view_frame: "J2000_EARTH",
       perturbations: { j2: true, jn_max: 2, third_body_moon: true },

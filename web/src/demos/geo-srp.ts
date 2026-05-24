@@ -20,7 +20,7 @@ export const DEMO_GEO_SRP: Demo = {
       body: "EARTH", mode: "J2000",
       r, v,
       duration_s: 7 * 86400,
-      steps: 3000,
+      steps: 10000,
       integrator: "yoshida4",
       view_frame: "J2000_EARTH",
       initial_mass_kg: 3000,

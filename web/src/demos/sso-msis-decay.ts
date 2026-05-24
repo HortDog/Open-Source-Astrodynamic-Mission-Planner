@@ -21,7 +21,7 @@ export const DEMO_SSO_MSIS_DECAY: Demo = {
       body: "EARTH", mode: "J2000",
       r, v,
       duration_s: 30 * 86400,
-      steps: 4000,
+      steps: 12000,
       integrator: "yoshida4",
       view_frame: "J2000_EARTH",
       initial_mass_kg: 250,

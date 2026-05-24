@@ -20,23 +20,33 @@ export const DEMO_MULTIBURN_LEO_MEO: Demo = {
     const v_dep = Math.sqrt(mu / R1);
     const v_arr = Math.sqrt(mu / R2);
 
-    // Three burn epochs: t=0, halfway, end.
-    const T = 4 * 3600;  // total horizon: 4 h
-    const epochs = [0, T * 0.4, T * 0.95];
+    // 170° transfer angle -- non-coplanar enough that the Lambert plane is
+    // well-defined (180° would be the degenerate antipodal case).
+    const ang = 170 * Math.PI / 180;
+    const r2: [number, number, number] = [R2 * Math.cos(ang), R2 * Math.sin(ang), 0];
 
-    // Lambert warm start for the outer arc (epochs[0] -> epochs[2]).
+    // Terminal velocity: circular at r2, tangent to the radius.
+    const xf_v: [number, number, number] = [-Math.sin(ang) * v_arr, Math.cos(ang) * v_arr, 0];
+
+    // Three burn epochs: t = ~0, halfway, end.  Use 1 ms offset on the first
+    // epoch so it counts as "during the trajectory" rather than colliding with
+    // the IC -- avoids any degenerate-multiplier edge case in IPOPT.
+    const T = 4 * 3600;
+    const epochs = [1e-3, T * 0.4, T * 0.95];
+
+    // Lambert warm start for the outer arc.
     const lam = await optimizeLambert({
-      r1_m: [R1, 0, 0], r2_m: [-R2, 0, 0], tof_s: T * 0.95, mu, prograde: true,
+      r1_m: [R1, 0, 0], r2_m: r2, tof_s: T * 0.95, mu, prograde: true,
     });
     const dv_guess: [number, number, number][] = [
       [lam.v1_m_s[0], lam.v1_m_s[1] - v_dep, lam.v1_m_s[2]],
       [0, 0, 0],
-      [-lam.v2_m_s[0], -lam.v2_m_s[1] - v_arr, -lam.v2_m_s[2]],
+      [xf_v[0] - lam.v2_m_s[0], xf_v[1] - lam.v2_m_s[1], xf_v[2] - lam.v2_m_s[2]],
     ];
 
     const opt = await optimizeMultiBurn({
       x0_r: [R1, 0, 0], x0_v: [0, v_dep, 0],
-      xf_r: [-R2, 0, 0], xf_v: [0, -v_arr, 0],
+      xf_r: r2, xf_v,
       maneuver_epochs_s: epochs,
       t_final_s: T,
       mu,
@@ -48,7 +58,7 @@ export const DEMO_MULTIBURN_LEO_MEO: Demo = {
       body: "EARTH", mode: "J2000",
       r: [R1, 0, 0], v: [0, v_dep, 0],
       duration_s: T * 1.02,
-      steps: 1200,
+      steps: 4000,
       integrator: "dop853",
       view_frame: "J2000_EARTH",
       maneuvers: opt.dv_inertial_m_s.map((dv, i) => ({

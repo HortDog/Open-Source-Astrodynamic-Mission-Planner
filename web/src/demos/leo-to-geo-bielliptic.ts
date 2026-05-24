@@ -47,7 +47,7 @@ export const DEMO_LEO_TO_GEO_BIELLIPTIC: Demo = {
       r: [R1, 0, 0],
       v: [0, v_dep, 0],
       duration_s: legA.transfer_time_s + legB.transfer_time_s + 3600,
-      steps: 1200,
+      steps: 4000,
       integrator: "dop853",
       view_frame: "J2000_EARTH",
       maneuvers: [

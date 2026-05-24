@@ -675,20 +675,38 @@ mode second-order sensitivities.  Typical warm-start is the Lambert solution.
 % --------- launch ---------
 \subsection{\texttt{launch.py}}
 
-Open-loop 2D gravity-turn ascent simulator (MVP):
+Open-loop 3D gravity-turn ascent simulator with site-aware initial
+conditions:
 \begin{itemize}[leftmargin=1.5em, itemsep=1pt]
-  \item Spherical, non-rotating Earth (the user budgets the $\sim$465\,m/s
-        launch-site spin assist separately).
-  \item Exponential atmosphere $\rho(h) = \rho_0\,e^{-h/H}$.
-  \item Constant thrust at constant $I_{sp}$ until propellant exhausted.
-  \item Pitch program: vertical below \code{pitch\_start\_alt\_m},
-        then linear ramp to \code{pitch\_target\_deg} by
-        \code{pitch\_target\_alt\_m}.
+  \item Pad in WGS-84 geodetic coordinates (\code{LaunchSite}) or via
+        \code{site\_id} resolving to a built-in \code{SPACEPORTS} entry
+        (Kennedy, Vandenberg, Baikonur, Kourou, Tanegashima, Wenchang,
+        Sriharikota, Plesetsk, Wallops, Mahia).
+  \item Pad sits at rest in ECEF -- the resulting J2000 IC carries the
+        Earth-surface velocity ($\omega_\oplus R_\oplus \cos\phi$);
+        $\sim$465\,m/s at the equator, less at higher latitudes.  Set
+        \code{use\_earth\_rotation=False} to recover the legacy
+        non-rotating model.
+  \item Launch azimuth (CW from local North) sets the direction of the
+        horizontal component of the pitch program.  90$^\circ$ = due East
+        (max surface-rotation assist); 0$^\circ$ = polar; 180$^\circ$ =
+        retrograde.
+  \item Drag uses the co-rotating atmosphere
+        ($v_{rel} = v_{inertial} - \omega_\oplus \times r$) so the
+        downwind direction is correct regardless of launch site.
+  \item Constant thrust at constant $I_{sp}$ until propellant exhausted;
+        pitch program is vertical below \code{pitch\_start\_alt\_m},
+        then linear ramp in the pad-local (up, horizontal-azimuth) plane.
   \item Coast after burnout, then a single circularisation impulse at
-        apoapsis.
+        apoapsis, then one full orbit -- so the result shows ascent
+        $\to$ coast $\to$ insertion $\to$ orbit in a single trajectory.
+  \item Output is J2000 (Earth-centric inertial) at the launch epoch
+        \code{t0\_tdb}, so the result drops straight into the rest of the
+        OAMP pipeline.  \code{min\_samples} (default 800) controls density.
 \end{itemize}
 
-\code{default\_falcon9\_like()} ships a sensible vehicle configuration.
+\code{default\_falcon9\_like()} ships a sensible vehicle configuration
+that defaults to Kennedy LC-39A launching due East.
 
 % ============================================================
 \section{\texttt{oamp.api} --- HTTP/WS surface}\label{sec:api}
@@ -871,7 +889,7 @@ EML2 planar Lyapunov (CR3BP + DC)        & \code{/cr3bp/periodic-orbit} & Verlet
 WSB capture                              & WSB grid (panel) & Verlet \\
 Multi-burn LEO $\to$ MEO                 & \code{/optimize/multi-burn} & DOP853 \\
 SSO + MSIS drag (30-day decay)           & MSIS density & Yoshida-4 \\
-Launch from KSC LC-39A (ECEF view)       & spaceport IC + ECEF view & DOP853 \\
+Launch from KSC LC-39A (ECEF view)       & \code{/launch} + spaceport & DOP853 (inside \code{/launch}) \\
 GEO + SRP + lunisolar (7 d)              & full perturbation menu & Yoshida-4 \\
 Live ISS from TLE                        & \code{/tle/\{norad\}} + TEME$\to$J2000 & DOP853 \\
 \bottomrule
@@ -1030,6 +1048,88 @@ modules:
 \end{tabular}
 
 % ============================================================
+\section{Verification --- demos \& solvers}\label{sec:verification}
+
+The front-end demos are TypeScript so they can't be pytest-driven directly.
+The verification strategy is to mirror each demo's backend call chain in
+Python and assert end-state invariants -- if these pass, the demo will
+behave correctly in the UI provided the TypeScript glue itself type-checks
+(\code{tsc -b --noEmit}).
+
+\subsection{Layer 1 --- solver-level invariants}
+\file{backend/tests/test\_solvers\_verification.py}.  Each test exercises
+one solver with a known answer:
+
+\begin{itemize}[leftmargin=1.5em, itemsep=1pt]
+  \item \textbf{Hohmann}: total $\Delta v$ for LEO$\to$GEO matches
+        Vallado Table 5-3 (3.8--4.0\,km/s); $\Delta v_1 > \Delta v_2$ for
+        LEO$\to$ISS.
+  \item \textbf{Lambert}: $v_1$ propagated forward for TOF lands within
+        10\,m of $r_2$; $\Delta v$ from a circular IC is in the km/s
+        range, never near zero (degeneracy guard).
+  \item \textbf{Multi-burn NLP}: 2-burn problem is determined --- result
+        agrees with Lambert sum to within 1\%.
+  \item \textbf{CR3BP}: Lagrange points satisfy the collinear quintic;
+        Jacobi drift over one Lyapunov period $< 10^{-9}$; the orbit
+        closes to within $10\times$ the DC residual.
+  \item \textbf{Two-body propagation}: energy and angular-momentum drift
+        below $10^{-10}$ over one period.
+  \item \textbf{Impulsive maneuver}: a Hohmann $\Delta v_1$ at periapsis
+        raises apoapsis to $r_2$ within $10^{-6}$.
+  \item \textbf{Finite burn}: same target, finite-burn losses $< 1\%$ for
+        a 60-s burn.
+  \item \textbf{Body resolution}: a 100\,km lunar circular orbit returns
+        to its IC after one Kepler-predicted period.
+\end{itemize}
+
+\subsection{Layer 2 --- per-demo equivalence}
+\file{backend/tests/test\_demos\_equivalence.py}.  For each demo in
+\file{web/src/demos/}, the Python test reproduces the same input parameters
+and the same backend call chain, then asserts:
+
+\begin{itemize}[leftmargin=1.5em, itemsep=1pt]
+  \item the trajectory is finite, doesn't intersect the central body, and
+        the final state has $E < 0$ (bound orbit) where the demo intends a
+        captured orbit;
+  \item the solver(s) called (Hohmann / Lambert / NLP / DC) converged;
+  \item Jacobi drift / energy drift bounds where appropriate;
+  \item final orbit altitude bracket where the demo specifies one
+        (e.g. ``200\,km LEO $\to$ 408\,km ISS''  $\to$ final $|r|$ within
+        1\% of $r_2$).
+\end{itemize}
+
+These tests catch a class of bug the type-checker can't see: a demo that
+type-checks but invokes the backend with degenerate geometry (e.g. 180$^\circ$
+Lambert), or schedules a maneuver at a time the propagator silently drops.
+A real example: this verification suite caught the
+\code{t\_offset\_s = 0} maneuver-dropping bug in the propagator's arc-end
+maneuver loop, which has since been fixed in
+\code{newtonian.\_iter\_arcs}.
+
+\subsection{Running the gates}
+
+\begin{lstlisting}[language=none]
+# Backend: solvers + demos + everything else (111 tests)
+pixi run pytest -q backend/tests
+
+# Just the verification slice
+pixi run pytest -q backend/tests/test_solvers_verification.py \
+                   backend/tests/test_demos_equivalence.py
+
+# Frontend: type-check only (no runtime test suite yet)
+cd web && npx tsc -b --noEmit
+\end{lstlisting}
+
+\subsection{What's NOT covered}
+\begin{itemize}[leftmargin=1.5em, itemsep=1pt]
+  \item Front-end rendering: WebGPU output isn't verified programmatically.
+        Visual regression would need Playwright + GPU-aware screenshot
+        diffing.
+  \item TypeScript runtime tests: no Vitest / Jest suite yet.  The
+        demo \code{build()} pipeline is exercised indirectly via Layer 2.
+  \item End-to-end browser smoke: the dev server isn't booted in CI.
+\end{itemize}
+
 \section{Environments \& tasks}\label{sec:envs}
 % ============================================================
 

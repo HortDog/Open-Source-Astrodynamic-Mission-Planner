@@ -21,7 +21,7 @@ export const DEMO_TLE_ISS: Demo = {
       r: tle.state.r as [number, number, number],
       v: tle.state.v as [number, number, number],
       duration_s: 6 * 3600,    // ~4 orbits
-      steps: 600,
+      steps: 2400,
       integrator: "dop853",
       view_frame: "J2000_EARTH",
       perturbations: { j2: true, jn_max: 2 },

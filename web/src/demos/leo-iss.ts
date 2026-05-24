@@ -25,7 +25,7 @@ export const DEMO_LEO_ISS: Demo = {
       body: "EARTH", mode: "J2000",
       r, v,
       duration_s: 2 * PERIOD_S_ISS,
-      steps: 400,
+      steps: 1500,
       integrator: "dop853",
       view_frame: "J2000_EARTH",
     };

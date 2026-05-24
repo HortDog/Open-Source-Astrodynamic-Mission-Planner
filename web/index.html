@@ -86,26 +86,11 @@
               title="SPICE kernel status. SPICE provides high-precision ephemerides for Sun/Moon/planets; required for third-body perturbations and the EM-synodic view frame.">SPICE: …</span>
         <span class="spacer"></span>
 
-        <!-- Curated demos: each one populates the editor with a representative
-             scenario and starts an animated playback. Hover for the takeaway. -->
-        <button id="btn-leo" aria-pressed="true"
-                title="400-km circular LEO at 51.6° inclination (ISS-like). The simplest two-body scenario; Earth rotates underneath at sidereal rate during playback.">LEO orbit (i=51.6°)</button>
-        <button id="btn-launch"
-                title="Open-loop launch simulator: vertical ascent with a pitch-program gravity turn, atmospheric drag, and an apoapsis circularization burn.">Launch demo</button>
-        <button id="btn-leo-j2"
-                title="LEO with J2 oblateness enabled and a long horizon — the orbit visibly precesses (RAAN drifts westward), the canonical 'this is why J2 matters' demo.">LEO + J2 drift</button>
-        <button id="btn-hohmann"
-                title="Closed-form Hohmann transfer from 400 km LEO to GEO. Two impulsive burns (Δv₁, Δv₂), half-orbit transfer ellipse, total Δv shown in status.">Hohmann LEO→GEO</button>
-        <button id="btn-lambert"
-                title="Lambert's problem: given two position vectors and a time-of-flight, solve for the connecting transfer orbit. Universal-variable solver with brentq root-finding.">Lambert intercept</button>
-        <button id="btn-cislunar"
-                title="Cislunar trans-lunar-injection: SPICE-derived Moon position at the demo epoch, Lambert TLI burn from LEO, ~3.5-day transfer with J2 + 3rd-body Moon perturbations active.">Cislunar TLI</button>
-        <button id="btn-cr3bp"
-                title="Circular Restricted Three-Body Problem: Earth–Moon Lagrange points (L1–L5), Jacobi-constant tracking, propagation in the rotating synodic frame.">EM Lagrange (CR3BP)</button>
-        <button id="btn-manifold"
-                title="Differential-correction-converged L1 planar Lyapunov periodic orbit + its unstable manifold tubes — the classic Conley–McGehee transit corridor toward Earth.">L1 Lyapunov + manifold</button>
-        <button id="btn-wsb"
-                title="Weak Stability Boundary diagnostic: sweep initial conditions near low-lunar orbits, classify each as ballistically-captured vs escaping. The boundary is the iconic Belbruno map.">WSB diagnostic</button>
+        <!-- All canned demos now live in the editor's "Demo" dropdown -- each
+             is a complete recipe (ICs + maneuvers + perturbations + integrator
+             + view frame) that fills the editor exactly as if the user had
+             typed it.  Pick one from the dropdown after opening the editor. -->
+        <span style="opacity:.6;font:11px monospace" title="The old demo buttons were replaced by the editor's Demo dropdown so each scenario doubles as a teaching example you can tweak.">Demos &rarr; open editor, pick from "Demo" dropdown</span>
 
         <button id="btn-editor"
                 title="Open the maneuver editor sidebar — set ICs, add Δv kicks, configure perturbations, run solvers, and propagate your own mission.">Maneuver editor</button>
@@ -502,6 +487,19 @@
           <details>
             <summary title="Open-loop launch simulator. Vertical-then-gravity-turn ascent + apoapsis circularization burn. Edit the vehicle and pitch program here.">Launch config</summary>
             <div class="body">
+              <div class="row" style="gap:4px;margin-bottom:4px">
+                <label style="flex:2" title="Spaceport / launch pad in WGS-84 geodetic coordinates. Determines the initial pad position, latitude-dependent surface-rotation assist, and the J2000 alignment.">Pad
+                  <select id="lc-site"></select>
+                </label>
+                <label style="flex:1" title="Launch azimuth, clockwise from local North. 90° = due East (max surface-rotation assist), 0° = polar, 180° = retrograde.">Azimuth (°)
+                  <input id="lc-azimuth" type="number" step="1" value="90" />
+                </label>
+              </div>
+              <div class="row" style="gap:4px;margin-bottom:6px">
+                <label style="flex:1" title="When checked, the pad sits at rest in ECEF and the resulting J2000 IC carries the Earth-surface velocity (+465 m/s at the equator, less at higher latitudes). Uncheck for the legacy non-rotating model.">
+                  <input id="lc-spin" type="checkbox" checked /> Earth rotation assist
+                </label>
+              </div>
               <div class="grid2">
                 <label title="Vehicle empty mass (kg). Doesn't deplete during the burn."><span>dry mass (kg)</span><input id="lc-dry" type="number" step="100" title="Dry mass (kg)." /></label>
                 <label title="Propellant mass (kg). Burned at ṁ = T/(g₀·Isp); when zero, the engine cuts off."><span>prop mass (kg)</span><input id="lc-prop" type="number" step="100" title="Propellant mass (kg)." /></label>
