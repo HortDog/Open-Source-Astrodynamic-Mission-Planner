@@ -1,6 +1,14 @@
 \documentclass[11pt, a4paper]{article}
 
 \usepackage[margin=2.5cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[utf8]{inputenc}
+\DeclareUnicodeCharacter{0394}{$\Delta$}
+\DeclareUnicodeCharacter{2500}{-}
+\DeclareUnicodeCharacter{2502}{|}
+\DeclareUnicodeCharacter{2514}{+}
+\DeclareUnicodeCharacter{25BA}{$\blacktriangleright$}
 \usepackage{booktabs}
 \usepackage{longtable}
 \usepackage{array}
@@ -37,6 +45,8 @@
 }
 
 % --- header / footer ---
+\setlength{\headheight}{22pt}
+\addtolength{\topmargin}{-10pt}
 \pagestyle{fancy}
 \fancyhf{}
 \fancyhead[L]{\small\textcolor{dimgreen}{OAMP — Development Roadmap}}

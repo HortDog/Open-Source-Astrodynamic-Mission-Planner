@@ -1,0 +1,985 @@
+\documentclass[11pt, a4paper]{article}
+
+% ---------------------------------------------------------------------------
+%  OAMP — Codebase Documentation
+%  Auto-generated from a full code review on 2026-05-24.  Companion document
+%  to roadmap_phase_plan.tex; this one describes what currently exists in the
+%  repository module-by-module, file-by-file.
+% ---------------------------------------------------------------------------
+
+\usepackage[margin=2.4cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage[table]{xcolor}
+\usepackage{hyperref}
+\usepackage{titlesec}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{microtype}
+\usepackage{parskip}
+\usepackage{mdframed}
+\usepackage{listings}
+
+% --- phosphor palette (matches the roadmap doc) ---
+\definecolor{phosphor}{RGB}{20, 200, 20}
+\definecolor{dimgreen}{RGB}{10, 120, 10}
+\definecolor{darkbg}{RGB}{8, 20, 8}
+\definecolor{accentcyan}{RGB}{0, 180, 220}
+\definecolor{accentred}{RGB}{220, 40, 20}
+\definecolor{tabhead}{RGB}{20, 60, 20}
+\definecolor{rowalt}{RGB}{230, 245, 230}
+\definecolor{notebg}{RGB}{240, 250, 240}
+\definecolor{codebg}{RGB}{248, 250, 248}
+\definecolor{codekw}{RGB}{10, 90, 10}
+\definecolor{codecomment}{RGB}{120, 120, 120}
+
+\hypersetup{
+  colorlinks = true,
+  linkcolor  = dimgreen,
+  urlcolor   = accentcyan,
+  citecolor  = dimgreen,
+}
+
+\setlength{\headheight}{22pt}
+\addtolength{\topmargin}{-10pt}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\textcolor{dimgreen}{OAMP --- Codebase Documentation}}
+\fancyhead[R]{\small\textcolor{dimgreen}{\leftmark}}
+\fancyfoot[C]{\small\textcolor{dimgreen}{\thepage}}
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\headrule}{\hbox to\headwidth{\color{dimgreen}\leaders\hrule height \headrulewidth\hfill}}
+
+\titleformat{\section}{\large\bfseries\color{dimgreen}}{\thesection}{0.7em}{}[\textcolor{dimgreen}{\titlerule[0.6pt]}]
+\titleformat{\subsection}{\normalsize\bfseries\color{dimgreen!80!black}}{\thesubsection}{0.6em}{}
+\titleformat{\subsubsection}{\normalsize\itshape\color{dimgreen!70!black}}{\thesubsubsection}{0.5em}{}
+
+\newmdenv[
+  backgroundcolor=notebg,
+  linecolor=dimgreen,
+  linewidth=1pt,
+  leftmargin=0pt, rightmargin=0pt,
+  innerleftmargin=10pt, innerrightmargin=10pt,
+  innertopmargin=6pt, innerbottommargin=6pt,
+]{notebox}
+
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{C}[1]{>{\centering\arraybackslash}p{#1}}
+
+\lstdefinelanguage{none}{identifierstyle=}
+\lstset{
+  basicstyle=\ttfamily\footnotesize,
+  backgroundcolor=\color{codebg},
+  keywordstyle=\color{codekw}\bfseries,
+  commentstyle=\color{codecomment}\itshape,
+  stringstyle=\color{accentcyan},
+  showstringspaces=false,
+  breaklines=true,
+  frame=single,
+  rulecolor=\color{dimgreen!60},
+  framesep=4pt,
+  xleftmargin=0pt,
+  numbers=none,
+}
+
+% Convenience: inline code.
+\newcommand{\code}[1]{\texttt{\small #1}}
+\newcommand{\file}[1]{\texttt{\small\textcolor{dimgreen!80!black}{#1}}}
+
+\begin{document}
+
+% ============================================================
+%  TITLE
+% ============================================================
+\begin{titlepage}
+  \pagecolor{darkbg}
+  \color{phosphor}
+  \vspace*{3cm}
+  \begin{center}
+    {\Huge\bfseries Open Source Astrodynamic\\[0.3em]
+     Mission Planning}\\[1.5em]
+    {\LARGE\color{accentcyan} Codebase Documentation}\\[0.8em]
+    {\large Module-by-module reference for the OAMP repository}\\[3cm]
+    \textcolor{phosphor!60!black}{\rule{0.5\textwidth}{0.4pt}}\\[1em]
+    {\normalsize
+      Newtonian Engine \quad\textbullet\quad CR3BP \quad\textbullet\quad\\[0.2em]
+      Frames \& Time \quad\textbullet\quad REST/WS API \quad\textbullet\quad WebGPU Front-End}\\[2em]
+    {\small\color{phosphor!60!black}
+      AGPL-3.0 \quad|\quad HortDog \quad|\quad \today}
+  \end{center}
+\end{titlepage}
+
+\pagecolor{white}
+\color{black}
+
+\tableofcontents
+\newpage
+
+% ============================================================
+\section{Overview}
+% ============================================================
+
+\textbf{Open Source Astrodynamic Mission Planning} (OAMP) is a full-stack
+interactive platform for designing space missions.  The backend is a Python
+package (\code{oamp}) exposing a FastAPI service over REST + WebSocket; the
+frontend is a Vite + TypeScript application that renders trajectories in a
+phosphor-styled WebGPU sandbox.  The project is licensed AGPL-3.0.
+
+The codebase comprises roughly \textbf{8\,000 lines} across:
+
+\begin{itemize}[leftmargin=1.5em, itemsep=2pt]
+  \item \file{backend/oamp/} --- Python package with the dynamics engine, the
+        SPICE wrapper, time-scale conversions, TLE/SGP4 ingest, and the
+        FastAPI app ($\approx 4{,}000$ LOC).
+  \item \file{backend/tests/} --- pytest suite covering Newtonian, CR3BP,
+        transfers, perturbations, integrators, frames, atmosphere, launch,
+        optimisation, time scales, TLE, and body-pole rotation.
+  \item \file{web/src/} --- TypeScript renderer + API client + Keplerian
+        helpers ($\approx 4{,}000$ LOC, most of it in \file{main.ts} which
+        is the mission-editor UI).
+  \item \file{data/kernels/} --- SHA256-pinned SPICE kernels checked into
+        the repo so a fresh clone runs offline.
+  \item \file{docs/} --- this document and the companion roadmap.
+\end{itemize}
+
+\begin{notebox}
+\textbf{Reading order.}  Section \ref{sec:conventions} fixes the conventions
+that the rest of the codebase relies on (units, frames, time scales).  Sections
+\ref{sec:bodies}--\ref{sec:tle} walk the backend bottom-up: constants $\to$
+frames $\to$ dynamics $\to$ solvers.  Section \ref{sec:api} documents the REST
++ WebSocket surface.  Section \ref{sec:frontend} covers the web client.
+Section \ref{sec:testing} summarises the test suite.
+\end{notebox}
+
+\subsection{Repository layout}
+
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{Path} & \textbf{Contents} \\
+\midrule
+\file{backend/oamp/}                         & Python package root \\
+\quad\file{bodies.py}                        & Central-body constants ($\mu$, $R$, $J_n$, $\omega$, pole) \\
+\quad\file{frames.py}                        & ECEF, EM-synodic, body-pole alignment rotations \\
+\quad\file{timescales.py}                    & UTC$\leftrightarrow$TDB ET, leap-second table \\
+\quad\file{tle.py}                           & TLE parsing, SGP4 propagation, Celestrak fetch \\
+\quad\file{dynamics/newtonian.py}            & Two-body + perturbations, finite burns, RIC frame \\
+\quad\file{dynamics/perturbations.py}        & $J_n$, third-body, drag, SRP, composable \\
+\quad\file{dynamics/integrators.py}          & Verlet, Yoshida-4 symplectic schemes \\
+\quad\file{dynamics/cr3bp.py}                & CR3BP RHS, Lagrange, Lyapunov DC, manifolds, WSB \\
+\quad\file{dynamics/transfers.py}            & Hohmann + universal-variable Lambert \\
+\quad\file{dynamics/optimization.py}         & CasADi/IPOPT multi-burn fuel NLP \\
+\quad\file{dynamics/launch.py}               & Open-loop gravity-turn ascent simulator \\
+\quad\file{dynamics/atmosphere.py}           & MSIS density adapter (pymsis) \\
+\quad\file{spice/}                           & Lazy kernel loader + SI-unit state queries \\
+\quad\file{api/main.py}                      & FastAPI app, REST endpoints, NDJSON stream, WS \\
+\file{backend/tests/}                        & pytest suite (15 modules) \\
+\file{web/src/main.ts}                       & Mission editor UI (the bulk of the front-end) \\
+\file{web/src/api.ts}                        & Typed REST + WebSocket client \\
+\file{web/src/kepler.ts}                     & Classical elements $\leftrightarrow$ Cartesian \\
+\file{web/src/render/scene.ts}               & WebGPU thick-line renderer with orbit camera \\
+\file{web/src/render/earth-coastline.ts}     & Graticule + Natural Earth coastline overlay \\
+\file{web/src/render/gmst.ts}                & Front-end GMST (mirrors backend constant) \\
+\file{web/src/render/mat4.ts}                & Small 4$\times$4 matrix helpers \\
+\file{data/kernels/}                         & DE440s + LSK + PCK SPICE kernels (in-tree) \\
+\file{web/public/data/}                      & Natural Earth coastline GeoJSON \\
+\file{pixi.toml}                             & Python environment + tasks \\
+\file{docs/roadmap\_phase\_plan.tex}         & Companion phase-plan document \\
+\bottomrule
+\end{tabular}
+
+% ============================================================
+\section{Conventions}\label{sec:conventions}
+% ============================================================
+
+The project pins a small number of conventions globally; every module
+in the backend honours them, and the front-end's API client is a direct
+mirror.
+
+\subsection{Units}
+\textbf{SI throughout}: metres, metres per second, kilograms, seconds,
+radians.  The only place non-SI numbers appear is at I/O boundaries:
+SPICE returns km \& km/s and is converted at the wrapper level; the UI
+shows km, degrees, and human-readable epochs but converts back to SI
+before submitting to the API.
+
+\subsection{Time}
+\textbf{TDB seconds since J2000} (ephemeris time, ET) is the internal
+clock.  Wire protocol uses \textbf{UTC ISO 8601} strings like
+\code{"2026-05-10T12:00:00Z"}; conversion happens in
+\code{oamp.timescales} at the API edge, never inside the dynamics code.
+The leap-second table is good through 2026-12-31; a \code{LeapSecondError}
+is raised for dates outside that range.
+
+\subsection{Frames}
+The default propagation frame is \textbf{J2000 / EME2000} --- equatorial
+mean of J2000.0 epoch.  Earth's mean rotation pole is $+Z$ by construction.
+Other bodies have a pole offset which the perturbation engine handles by
+rotating $r$ into a pole-aligned frame before evaluating $J_n$.  The set
+of frames recognised by the code is enumerated in \code{oamp.frames.Frame}:
+
+\begin{itemize}[leftmargin=1.5em, itemsep=1pt]
+  \item \code{J2000\_EARTH} --- inertial, Earth-centric (default)
+  \item \code{EM\_SYNODIC}  --- Earth--Moon barycentric rotating (SI)
+  \item \code{ECEF}         --- Earth-fixed, rotates at $\omega_\oplus$
+\end{itemize}
+
+\subsection{Maneuvre frame}
+Impulsive $\Delta v$ vectors are submitted in the \textbf{RIC} (radial /
+in-track / cross-track) frame, so a "prograde 1\,m/s burn" stays prograde
+regardless of inertial axis convention.  The propagator rotates
+RIC$\to$inertial at the burn instant via \code{ric\_to\_inertial}.
+
+\subsection{Numerical defaults}
+\begin{itemize}[leftmargin=1.5em, itemsep=1pt]
+  \item DOP853 with \code{rtol = 1e-10}, \code{atol = 1e-12} for Newtonian.
+  \item DOP853 with \code{rtol = atol = 1e-12} for CR3BP (Jacobi drift
+        $< 10^{-10}$ over one L1 Lyapunov period).
+  \item Multi-burn NLP: IPOPT, $\le 200$ iterations, $\Delta v$ bounded to
+        $\pm 15$\,km/s.
+\end{itemize}
+
+% ============================================================
+\section{\texttt{oamp.bodies} --- central-body constants}\label{sec:bodies}
+% ============================================================
+
+\file{backend/oamp/bodies.py} defines the immutable \code{Body} dataclass
+holding everything needed to propagate around a primary:
+
+\begin{lstlisting}[language=Python]
+@dataclass(frozen=True, slots=True)
+class Body:
+    name: str
+    mu: float            # m^3 / s^2
+    radius: float        # equatorial, m
+    j2: float
+    jn: tuple[float]*6   # J2..J7 (unnormalised)
+    omega: float         # sidereal rotation, rad/s
+    polar_radius: float
+    inv_flattening: float
+    pole_ra_j2000: float
+    pole_dec_j2000: float
+    prime_meridian_w0_j2000: float
+\end{lstlisting}
+
+\subsection{Constants supplied}
+\begin{itemize}[leftmargin=1.5em, itemsep=1pt]
+  \item \code{EARTH} --- $\mu = 3.986004418 \times 10^{14}$, WGS-84 shape,
+        EGM2008 zonals $J_2$--$J_7$, $\omega = 7.292115 \times 10^{-5}$\,rad/s.
+  \item \code{MOON} --- $\mu = 4.9048695 \times 10^{12}$, $R = 1{,}737.4$\,km,
+        GRGM1200A low-order zonals, IAU 2009 pole (RA 269.9949$^\circ$,
+        Dec 66.5392$^\circ$), $W_0 = 38.3213^\circ$.
+  \item \code{SUN}  --- $\mu = 1.32712440 \times 10^{20}$, $J_2 = 2.198\times10^{-7}$,
+        IAU pole, 25.38-day sidereal at the equator.
+  \item Solar constants: $P_0 = 4.56 \times 10^{-6}$\,N/m$^2$ at 1 AU,
+        $c = 299{,}792{,}458$\,m/s, AU $= 1.495978707\times10^{11}$\,m,
+        obliquity $\epsilon_{J2000} = 23.439291111^\circ$.
+\end{itemize}
+
+These are the canonical sources; every \code{body\_name="EARTH"} request in
+the API resolves to \code{EARTH} so $J_n$, $\omega$, and shape are consistent
+with the chosen central body.
+
+% ============================================================
+\section{\texttt{oamp.frames} --- reference-frame transforms}\label{sec:frames}
+% ============================================================
+
+\file{backend/oamp/frames.py} provides three families of transforms.
+
+\subsection{ECEF $\leftrightarrow$ J2000}
+A constant-rate GMST model:
+\[
+  \theta_G(t) \;=\; \theta_{G,J2000} + \omega_\oplus \cdot t_{TDB},
+  \qquad
+  \theta_{G,J2000} = 4.894961212823058\;\text{rad}.
+\]
+Then
+\[
+  r_{ECEF} = R_z(-\theta_G)\,r_{ECI}, \quad
+  v_{ECEF} = R_z(-\theta_G)\,v_{ECI} - \omega_\oplus \times r_{ECEF}.
+\]
+The same constants are mirrored in \file{web/src/render/gmst.ts} so the
+front-end and backend produce identical angles for any TDB epoch ---
+important when the editor submits an ECEF initial condition and the
+backend round-trips it through ECI.
+
+\subsection{Body-pole alignment}
+\code{body\_pole\_alignment\_rotation(body)} returns the 3$\times$3 rotation
+that takes a J2000 vector into a body's pole-aligned frame.  Earth's pole IS
+J2000 $+Z$ by definition so this is the identity; for the Moon and Sun it is
+a Rodrigues rotation derived from \code{(pole\_ra, pole\_dec)}.  The zonal-
+harmonic perturbation uses this so $J_n$ remains symmetric about each body's
+spin axis.
+
+\subsection{Earth--Moon synodic basis}
+\code{em\_synodic\_basis(t)} builds the instantaneous synodic frame from the
+SPICE Moon state at TDB epoch $t$:
+\[
+  \hat x = \frac{r_{moon}}{|r_{moon}|}, \quad
+  \hat z = \frac{r_{moon}\times v_{moon}}{|r_{moon}\times v_{moon}|}, \quad
+  \hat y = \hat z \times \hat x.
+\]
+\code{inertial\_to\_em\_synodic} returns a barycentric (origin at the
+Earth--Moon barycenter, not Earth) state in SI; the inverse is also provided.
+The frame is rigidly rotating in the dimensional sense, so the velocity
+transformation includes the $\omega \times r$ correction.
+
+% ============================================================
+\section{\texttt{oamp.timescales}}\label{sec:timescales}
+% ============================================================
+
+UTC\,$\leftrightarrow$\,TDB conversion.  When SPICE is loaded with an LSK
+kernel it delegates to SpiceyPy (full-fidelity, leap-second correct).
+Otherwise it falls back to a hard-coded leap-second table valid through
+end-of-2026.  Asking for a date outside that range raises
+\code{LeapSecondError}.  Key entry points:
+
+\begin{itemize}[leftmargin=1.5em, itemsep=1pt]
+  \item \code{utc\_iso\_to\_et(iso\_string) -> float}
+  \item \code{et\_to\_utc\_iso(et: float) -> str}
+\end{itemize}
+
+% ============================================================
+\section{\texttt{oamp.spice} --- ephemeris wrapper}\label{sec:spice}
+% ============================================================
+
+\file{backend/oamp/spice/\_\_init\_\_.py} is a thin SI-converting wrapper
+around \code{spiceypy}:
+
+\begin{itemize}[leftmargin=1.5em, itemsep=1pt]
+  \item \code{furnsh\_dir(d)} --- idempotent loader of all
+        \code{.tls / .bsp / .tpc / .bpc / .tf} files.  Called once at
+        FastAPI startup against \file{data/kernels/}.
+  \item \code{body\_state(target, et, observer, frame)} --- returns
+        $(r, v)$ in metres / metres-per-second after SpiceyPy returns its
+        native km/km-s.
+  \item \code{body\_position(...)} --- convenience.
+\end{itemize}
+
+\subsection{Kernel manifest}
+\file{backend/oamp/spice/manifest.toml} pins each kernel by SHA256.
+\file{fetch\_kernels.py} (\code{pixi run kernels}) downloads from NASA NAIF
+and verifies; if a kernel on disk doesn't match the manifest it is replaced.
+The kernels are committed to \file{data/kernels/} so a fresh clone runs
+offline.
+
+% ============================================================
+\section{\texttt{oamp.tle} --- TLE \& SGP4}\label{sec:tle}
+% ============================================================
+
+Parses NORAD two-line elements via \code{sgp4.api.Satrec.twoline2rv} and
+propagates to a requested UTC instant.  SGP4 produces vectors in the True
+Equator Mean Equinox (TEME) frame of date; OAMP treats TEME as equivalent to
+J2000 / ECI for the visualization-fidelity needs of Phase 2 (the
+rotation is $\le$ 1\,km/yr; SGP4 model error dominates).  Public entry
+points:
+
+\begin{itemize}[leftmargin=1.5em, itemsep=1pt]
+  \item \code{parse\_tle(line1, line2, name="") -> Satrec}
+  \item \code{propagate\_tle(satrec, jd, fr) -> ((r,v), jd\_used)}
+  \item \code{tle\_state(line1, line2, name="") -> TLEState} (returns ECI
+        $r$, $v$, altitude, period at the TLE epoch)
+  \item \code{fetch\_celestrak(norad: int) -> (name, line1, line2)}
+\end{itemize}
+
+% ============================================================
+\section{\texttt{oamp.dynamics} --- the engine}\label{sec:dynamics}
+% ============================================================
+
+% --------- newtonian ---------
+\subsection{\texttt{newtonian.py}}
+
+\subsubsection{Models}
+
+\begin{lstlisting}[language=Python]
+class TwoBodyState(BaseModel):  r: Vec3, v: Vec3
+class Maneuver:    t_offset_s, dv_ric          # impulsive Delta-v, RIC frame
+class FiniteBurn:  t_start_s, duration_s,
+                   thrust_n, isp_s, direction_ric
+\end{lstlisting}
+
+\subsubsection{Core propagator}
+
+\code{propagate\_orbit(state, duration\_s, steps, body, j2\_enabled, perturbation,
+maneuvers, finite\_burns, initial\_mass\_kg, t0\_tdb, rtol, atol)} integrates
+two-body gravity plus any supplied \code{perturbation} callable, using
+DOP853.  The trajectory is split into arcs at every breakpoint
+(impulsive $\Delta v$ epoch, finite-burn boundary), so the ODE itself stays
+smooth.  Impulsive burns are applied between arcs; finite burns add a
+constant-thrust perturbation re-projected to inertial each RHS evaluation,
+with mass decaying linearly at $\dot m = T/(g_0 \cdot I_{sp})$.
+
+A streaming variant \code{propagate\_orbit\_chunked(...)} yields
+\code{(t\_chunk, states\_chunk)} after each \code{chunk\_size} samples,
+used by the NDJSON streaming endpoint.
+
+\subsubsection{Frame helpers}
+
+\code{ric\_to\_inertial(r, v, dv\_ric)} constructs the local RIC basis:
+\[
+  \hat R = \frac{r}{|r|}, \quad
+  \hat C = \frac{r\times v}{|r\times v|}, \quad
+  \hat I = \hat C \times \hat R,
+\]
+then returns the matrix product with the RIC vector.
+
+% --------- perturbations ---------
+\subsection{\texttt{perturbations.py}}
+
+Each perturbation is a callable \code{(t, r, v) -> a} returning an
+acceleration vector in m/s$^2$.  \code{compose(*perturbations)} sums them so
+the propagator never branches internally on which forces are enabled.
+
+\subsubsection{Zonal harmonics $J_2$ through $J_6$}
+
+The disturbing-potential term is
+\[
+  V_n(r) = \frac{\mu J_n R^n}{r^{n+1}}\,P_n(\sin\phi),
+  \qquad \sin\phi = z/r,
+\]
+which gives the closed-form Cartesian acceleration
+\[
+  \begin{aligned}
+    a_x &= \frac{\mu J_n R^n}{r^{n+3}}\,x\,[(n+1)P_n(u) + u P_n'(u)],\\
+    a_y &= \frac{\mu J_n R^n}{r^{n+3}}\,y\,[(n+1)P_n(u) + u P_n'(u)],\\
+    a_z &= \frac{\mu J_n R^n}{r^{n+3}}\,[(n+1)z P_n(u) - r(1-u^2)P_n'(u)].
+  \end{aligned}
+\]
+\code{zonal\_harmonics(body, n\_max)} returns the closure.  Closed-form
+Legendre $P_n$ and $P_n'$ up to $n = 6$ are hand-coded for speed.  For
+non-Earth central bodies $r$ is first rotated into the body's pole-aligned
+frame; the result is rotated back to inertial.
+
+\subsubsection{Third-body gravity}
+
+Battin's regularised expression avoids catastrophic cancellation between the
+direct and indirect terms when $|r_{sat}| \ll |r_{body}|$:
+\[
+  a = -\mu_k\,\frac{r + f(q)\,s}{|s|^3},
+  \quad q = \frac{r\cdot(r - 2s)}{|s|^2},
+  \quad f(q) = \frac{q(3 + 3q + q^2)}{1 + (1+q)^{3/2}}.
+\]
+One SPICE call per RHS evaluation; cheap.
+
+\subsubsection{Solar radiation pressure (cannonball)}
+
+\[
+  a_{SRP} = -\nu\,\frac{P_0}{(d/AU)^2}\,C_R\,\frac{A}{m}\,\hat r_{sat\to sun}
+\]
+with cylindrical Earth-shadow eclipse function $\nu \in \{0, 1\}$ (no
+penumbra; adequate for LEO/MEO trade studies).
+
+\subsubsection{Atmospheric drag}
+
+\[
+  a_{drag} = -\tfrac12\,\rho\,C_D\,\frac{A}{m}\,|v_{rel}|\,v_{rel},
+  \quad v_{rel} = v - \omega \times r.
+\]
+Two density flavours: a piecewise-exponential fit (default; no extra deps,
+good to factor-of-2 from 0--1000\,km) and a date/position-aware NRLMSISE
+density via \code{pymsis}, wired in by \file{atmosphere.py}.
+
+% --------- integrators ---------
+\subsection{\texttt{integrators.py}}
+
+For multi-revolution / multi-month runs where energy drift matters more than
+step adaption, two symplectic schemes are available:
+
+\begin{itemize}[leftmargin=1.5em, itemsep=1pt]
+  \item \code{leapfrog\_step} --- 2nd-order velocity-Verlet (kick-drift-kick).
+  \item \code{yoshida4\_step} --- 4th-order composition of three Verlet
+        sub-steps with Yoshida (1990) coefficients
+        $x_1 = 1/(2 - 2^{1/3})$, $x_0 = -2^{1/3}\,x_1$.
+\end{itemize}
+
+\code{propagate\_symplectic(...)} and \code{propagate\_symplectic\_chunked(...)}
+match the Newtonian-propagator interface so the API can switch via
+\code{integrator: "dop853" | "verlet" | "yoshida4"}.
+
+% --------- cr3bp ---------
+\subsection{\texttt{cr3bp.py}}
+
+\subsubsection{Non-dimensional RHS}
+\[
+  \begin{aligned}
+    \ddot x &= 2\dot y + x - \frac{(1-\mu)(x+\mu)}{r_1^3} - \frac{\mu(x-1+\mu)}{r_2^3},\\
+    \ddot y &= -2\dot x + y - \frac{(1-\mu)y}{r_1^3} - \frac{\mu y}{r_2^3},\\
+    \ddot z &= -\frac{(1-\mu)z}{r_1^3} - \frac{\mu z}{r_2^3},
+  \end{aligned}
+\]
+with $\mu = m_2/(m_1+m_2)$.  Constants:
+\[
+  \mu_{EM} = M_M/(M_\oplus + M_M), \quad
+  \mu_{SE} = M_\oplus/(M_\odot + M_\oplus).
+\]
+
+\subsubsection{Jacobi constant}
+\[
+  C = 2U - v^2,
+  \quad U = \tfrac12(x^2+y^2) + \frac{1-\mu}{r_1} + \frac{\mu}{r_2} + \tfrac12\mu(1-\mu).
+\]
+\code{jacobi\_constant} is called along every solution to provide a free
+integration-error gauge (target drift $< 10^{-10}$).
+
+\subsubsection{Lagrange points}
+\code{lagrange\_points(mu)} returns $L_1$--$L_5$.  $L_{1,2,3}$ are roots of
+a quintic on the $x$-axis (solved with \code{scipy.optimize.brentq});
+$L_{4,5}$ have closed form $(0.5 - \mu, \pm\sqrt3/2, 0)$.
+
+\subsubsection{Planar Lyapunov via differential correction}
+\code{find\_planar\_lyapunov(L\_point, Ax, mu)} seeds an in-plane state from a
+linearised Lyapunov amplitude $A_x$ and Newton-iterates a transverse-crossing
+shooting function until the orbit closes.  Returns
+\code{(state0, period, jacobi, dc\_iterations, dc\_residual)}.
+
+\subsubsection{Variational equations / monodromy}
+\code{stm\_rhs(t, y, mu)} integrates the 42-component state-plus-STM block.
+\code{monodromy\_matrix(state0, period, mu)} returns $\Phi(T)$ for a closed
+orbit, which feeds the invariant-manifold computation.
+
+\subsubsection{Invariant manifolds}
+\code{compute\_manifold(orbit\_state, period, mu, direction, branch,
+n\_samples, duration, perturbation)} samples the orbit at \code{n\_samples}
+points, perturbs each along the leading stable/unstable eigenvector of the
+local STM by $\pm \varepsilon$, and integrates either backward (stable) or
+forward (unstable) for \code{duration} time units.  Returns a list of
+\code{(steps, 6)} trajectory arrays.
+
+\subsubsection{Weak-stability boundary}
+\code{wsb\_capture\_grid(altitudes\_m, angles\_rad, mu, duration, escape\_radius)}
+classifies each $(h, \theta)$ insertion as captured-from-past (1), escaped
+(0), or integrator-failure ($-1$).
+
+% --------- transfers ---------
+\subsection{\texttt{transfers.py}}
+
+\subsubsection{Hohmann}
+Closed-form coplanar two-impulse transfer between circular orbits of radii
+$r_1, r_2$:
+\[
+  a_t = \tfrac12(r_1 + r_2),
+  \quad \Delta v_1 = |v_{peri} - v_1|,
+  \quad \Delta v_2 = |v_2 - v_{apo}|,
+  \quad t = \pi\sqrt{a_t^3/\mu}.
+\]
+
+\subsubsection{Lambert (universal-variable)}
+\code{lambert\_universal(r1, r2, tof\_s, mu, prograde)} solves the two-point
+boundary-value problem $(r_1, r_2, \Delta t) \to (v_1, v_2)$.  Universal-
+variable formulation following Curtis 4e \S5.3, with Stumpff functions $C(z)$
+and $S(z)$ and Brent root-finding on
+\[
+  F(z) = x^3 S(z) + A\sqrt{y} - \sqrt\mu\,\Delta t = 0,
+\]
+where $A = \sin\Delta\nu\sqrt{r_1 r_2/(1-\cos\Delta\nu)}$ and $y = r_1 + r_2 + A(zS-1)/\sqrt C$.
+Handles elliptic, parabolic, and hyperbolic arcs uniformly; the 180$^\circ$
+transfer (transfer plane undefined) raises.
+
+% --------- optimization ---------
+\subsection{\texttt{optimization.py}}
+
+Multi-shooting NLP via CasADi + IPOPT.  Decision variables are the $N$
+impulsive $\Delta v$ vectors at fixed epochs $t_1 < \cdots < t_N$.  Two-body
+dynamics between burns are built as a fixed-step RK4 integrator
+(\code{number\_of\_finite\_elements} $\approx 100$ per orbit).  Cost is the
+smoothed total $\Delta v$ magnitude:
+\[
+  J = \sum_i \sqrt{\varepsilon^2 + |\Delta v_i|^2},
+  \quad \varepsilon = 10^{-6}.
+\]
+Equality constraint matches the terminal state; box-bound $\pm 15$\,km/s per
+component.  L-BFGS Hessian approximation avoids unreliable CVODES backward-
+mode second-order sensitivities.  Typical warm-start is the Lambert solution.
+
+% --------- launch ---------
+\subsection{\texttt{launch.py}}
+
+Open-loop 2D gravity-turn ascent simulator (MVP):
+\begin{itemize}[leftmargin=1.5em, itemsep=1pt]
+  \item Spherical, non-rotating Earth (the user budgets the $\sim$465\,m/s
+        launch-site spin assist separately).
+  \item Exponential atmosphere $\rho(h) = \rho_0\,e^{-h/H}$.
+  \item Constant thrust at constant $I_{sp}$ until propellant exhausted.
+  \item Pitch program: vertical below \code{pitch\_start\_alt\_m},
+        then linear ramp to \code{pitch\_target\_deg} by
+        \code{pitch\_target\_alt\_m}.
+  \item Coast after burnout, then a single circularisation impulse at
+        apoapsis.
+\end{itemize}
+
+\code{default\_falcon9\_like()} ships a sensible vehicle configuration.
+
+% ============================================================
+\section{\texttt{oamp.api} --- HTTP/WS surface}\label{sec:api}
+% ============================================================
+
+\file{backend/oamp/api/main.py} hosts the FastAPI application.  Lifespan
+hook loads SPICE kernels at startup and stores the loaded-kernel list on
+\code{app.state.spice\_kernels}.  CORS is permissive against the Vite dev
+server at \code{http://localhost:5173}.
+
+\subsection{Endpoint catalogue}
+
+\begin{longtable}{@{}lp{8.5cm}@{}}
+\toprule
+\textbf{Method + path} & \textbf{Purpose} \\
+\midrule\endhead
+\code{GET  /health}                & Version + status. \\
+\code{GET  /spice/status}          & Loaded SPICE kernels + any error. \\
+\code{POST /propagate}             & Newtonian propagation with full
+                                     perturbation menu (zonals $J_2$--$J_6$,
+                                     third-body, drag, SRP, finite burns,
+                                     integrator choice, drag model). \\
+\code{POST /propagate/stream}      & Same, NDJSON-streamed chunks for
+                                     progressive UI rendering. \\
+\code{POST /launch}                & Gravity-turn ascent + circularisation. \\
+\code{GET  /launch/default-config} & Default Falcon-9-like vehicle. \\
+\code{POST /optimize/hohmann}      & Closed-form Hohmann. \\
+\code{POST /optimize/lambert}      & Universal-variable Lambert. \\
+\code{POST /optimize/multi-burn}   & CasADi/IPOPT multi-burn NLP. \\
+\code{GET  /cr3bp/lagrange}        & $L_1$--$L_5$ for a given $\mu$ or
+                                     preset (\code{EARTH\_MOON},
+                                     \code{SUN\_EARTH}). \\
+\code{POST /cr3bp/propagate}       & Non-dim CR3BP integration + Jacobi
+                                     trace. \\
+\code{POST /cr3bp/periodic-orbit}  & Lyapunov differential correction. \\
+\code{POST /cr3bp/manifold}        & Invariant-manifold tube generation. \\
+\code{POST /cr3bp/wsb}             & WSB capture grid. \\
+\code{POST /transform/states}      & Batch frame transforms (J2000
+                                     $\leftrightarrow$ EM\_SYNODIC or
+                                     ECEF). \\
+\code{POST /tle/parse}             & Parse user-supplied TLE; optionally
+                                     propagate to \code{at\_utc}. \\
+\code{GET  /tle/\{norad\}}         & Fetch latest TLE from Celestrak. \\
+\code{POST /spice/state}           & $(target, utc, observer, frame) \to
+                                     (r, v)$ in SI. \\
+\code{POST /spice/ephemeris}       & Batched ephemeris query (up to 5\,000
+                                     samples). \\
+\code{WS   /ws}                    & Legacy streaming propagator. \\
+\bottomrule
+\end{longtable}
+
+\subsection{Streaming protocol}
+\code{POST /propagate/stream} emits one JSON line per chunk:
+\begin{lstlisting}[language=none]
+{"t":[...], "states":[[...]], "received_steps":N, "total_steps":M}
+...
+{"done":true, "perturbations":[...]}
+\end{lstlisting}
+Errors arrive as \code{\{"error": "..."\}} and end the stream.  The chunk
+size is auto-tuned to $\sim$20 chunks total, clamped to \code{[50, 500]}.
+
+The legacy WebSocket route \code{/ws} accepts
+\code{\{"cmd":"propagate","request":\{...\},"chunk\_size":50\}} and emits
+\code{\{"meta":\{...\}\}}, then per-chunk frames, then
+\code{\{"done":true,"elapsed\_ms":...\}}.
+
+\subsection{Request envelope}
+The omnibus \code{PropagateRequest} captures every backend feature:
+
+\begin{lstlisting}[language=Python]
+class PropagateRequest(BaseModel):
+    state: TwoBodyState
+    duration_s: float
+    steps: int = 200                            # 2..20_000
+    body_name: Literal["EARTH","MOON","SUN"]|None
+    mu: float; body_radius: float               # legacy fallback
+    j2_enabled: bool = False                    # back-compat shortcut
+    jn_max: int|None                            # 2..6 -> J2..Jn_max
+    drag: bool; srp: bool
+    third_body: list[str]                       # ["MOON","SUN"]
+    vehicle: VehicleModel|None                  # required for drag/srp
+    t0_tdb: float = 0.0
+    maneuvers: list[ManeuverModel]
+    finite_burns: list[FiniteBurnModel]
+    initial_mass_kg: float|None                 # required if finite_burns
+    integrator: Literal["dop853","verlet","yoshida4"]
+    drag_model: Literal["exponential","msis"]
+\end{lstlisting}
+
+% ============================================================
+\section{Front-end: WebGPU mission editor}\label{sec:frontend}
+% ============================================================
+
+The web client is a single-page Vite app written in TypeScript, with no
+framework dependency.  Build script: \code{tsc -b \&\& vite build}.  Dev:
+\code{npm run dev} on port 5173 (proxied to the FastAPI server on 8000 via
+the Vite config).
+
+\subsection{\texttt{web/src/api.ts} --- typed client}
+
+Mirrors every backend Pydantic model.  Exports:
+
+\begin{itemize}[leftmargin=1.5em, itemsep=1pt]
+  \item Plain fetch wrappers: \code{fetchHealth, spiceStatus, propagate,
+        runLaunch, runLaunchConfig, launchDefaultConfig, optimizeHohmann,
+        optimizeLambert, optimizeMultiBurn, cr3bpLagrange, cr3bpPropagate,
+        cr3bpPeriodicOrbit, cr3bpManifold, cr3bpWsb, transformStates,
+        spiceState, spiceEphemeris, tleParse, tleByNorad}.
+  \item Streaming: \code{propagateStream(req, onChunk, onDone, signal)}
+        consumes the NDJSON endpoint and lets the caller cancel via an
+        \code{AbortController}.
+  \item \code{SimSocket} --- thin wrapper around the legacy WebSocket.
+\end{itemize}
+
+\subsection{\texttt{web/src/kepler.ts} --- classical elements}
+
+Pure functions for the editor's "Elements" mode:
+\begin{itemize}[leftmargin=1.5em, itemsep=1pt]
+  \item \code{stateToElements(r, v, mu) -> \{a, e, i, raan, argp, nu\}}
+  \item \code{elementsToState(elements, mu) -> (r, v)}
+  \item \code{j2000ToEcef(r, v, tdb) / ecefToJ2000(r, v, tdb)} --- mirrors
+        the backend GMST model so the UI's ECEF/ECI toggle is exact.
+\end{itemize}
+
+Angles are radians internally, degrees in the UI; \code{DEG}/\code{RAD}
+helpers are exported.  $e \approx 1$ (parabolic) is degenerate and callers
+are expected to clamp away.
+
+\subsection{\texttt{web/src/render/scene.ts} --- the renderer}
+
+A WebGPU thick-line renderer (with a WebGL2 fallback hook).  Highlights:
+
+\begin{itemize}[leftmargin=1.5em, itemsep=1pt]
+  \item Lines are drawn as screen-space quads so the line width is
+        controllable irrespective of the underlying device limits.
+  \item Trajectories rendered behind the central body appear \textbf{dotted}
+        (occlusion stipple).
+  \item \code{setCentralBody(r\_eq, body, r\_pol)} renders the body as an
+        oblate spheroid when polar radius differs from equatorial; the
+        \code{EARTH} preset adds the equator/meridian graticule and any
+        coastline supplied via \code{setEarthCoastline}.
+  \item \code{setCentralBodyOrientation(theta)} rotates the wireframe +
+        coastline about $+Z$ by GMST (in inertial view) or 0 (in body-fixed).
+        Re-uploads are deduplicated by a 0.5$^\circ$ epsilon.
+  \item \code{setMarker(position, velocity, color)} places a small RIC
+        triad at the spacecraft's current state; arms colour-code as
+        red/green/cyan = radial/in-track/cross-track.
+  \item \code{drawTrajectory(positions, colors, future?)} accepts a
+        past-as-solid + future-as-dashed split for animated playback.
+\end{itemize}
+
+\subsection{\texttt{web/src/render/earth-coastline.ts}}
+
+Loads \file{web/public/data/} Natural Earth 110m coastline GeoJSON and
+returns a list of lat/lon polylines.  Also exports \code{GRATICULE}, the
+fixed lat/lon grid drawn under any coastline.
+
+\subsection{\texttt{web/src/render/gmst.ts}}
+
+Mirror of the backend constant-rate GMST so the UI converts ECEF/ECI without
+a round-trip.  $\theta_G = \theta_{G,J2000} + \omega_\oplus t_{TDB}$ with the
+exact same numerical constants as \code{oamp.frames}.
+
+\subsection{\texttt{web/src/render/mat4.ts}}
+
+Pure-functional 4$\times$4 matrix helpers: \code{mat4} (identity),
+\code{multiply}, \code{lookAt}, \code{perspective}.  Used by the renderer's
+camera pipeline.
+
+\subsection{\texttt{web/src/main.ts} --- mission editor}
+
+The bulk of the UI (\textasciitilde 2\,800 LOC).  Wires every backend
+endpoint to a panel in the editor:
+
+\begin{itemize}[leftmargin=1.5em, itemsep=1pt]
+  \item \textbf{9-orbit preset library} --- ISS, LEO, SSO, GTO, GEO,
+        Molniya, lunar parking, EML1+2 halo seeds.
+  \item \textbf{Integrator selector} (DOP853 / Verlet / Yoshida-4) and
+        \textbf{$t_0$ epoch picker} (UTC).
+  \item \textbf{SPICE kernel-status badge} shows what's loaded.
+  \item \textbf{Perturbation editor} --- toggles for $J_n$ up to 6,
+        drag (exponential or MSIS), SRP, third-body (Moon / Sun).
+  \item \textbf{Maneuvre editor + time scrubber} --- impulsive $\Delta v$
+        in RIC and finite burns.
+  \item \textbf{Solver panels} --- Hohmann, Lambert (with prograde toggle),
+        multi-burn NLP (inertial $\to$ RIC auto-conversion).
+  \item \textbf{CR3BP / Lyapunov / manifold / WSB panels} matching the
+        \code{/cr3bp/*} endpoints.
+  \item \textbf{Launch panel} runs the open-loop gravity-turn ascent.
+  \item \textbf{Live $\Delta v$ budget}; \textbf{cancel-streaming control};
+        \textbf{save/load mission JSON} with \code{localStorage} autosave;
+        \textbf{CSV trajectory export}.
+  \item \textbf{Orbital-elements editor} (Cartesian $\leftrightarrow$
+        Keplerian) with inline validation pills.
+  \item \textbf{SVG event timeline}, collapsible sections,
+        \textbf{footer chart selector} ($|r|$ / $|v|$ / specific energy /
+        altitude).
+  \item \textbf{Play/pause animation} with $\times 1$ to $\times 10^7$ speed
+        range; past-as-solid / future-as-dashed rendering; \textbf{recenter
+        camera}; Natural Earth coastline overlay on the wireframe.
+\end{itemize}
+
+% ============================================================
+\section{Test suite}\label{sec:testing}
+% ============================================================
+
+Run with \code{pixi run test} (\code{pytest -q backend/tests}).  Fifteen test
+modules:
+
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{File} & \textbf{Coverage} \\
+\midrule
+\file{test\_newtonian.py}     & Two-body energy conservation, $J_2$ vs closed form. \\
+\file{test\_integrators.py}   & Verlet \& Yoshida-4 energy drift, agreement with DOP853. \\
+\file{test\_j2.py}            & $J_2$ acceleration sanity checks. \\
+\file{test\_perturbations.py} & Composability; $J_n$ closed-form vs numeric gradient. \\
+\file{test\_atmosphere.py}    & Exponential + MSIS density adapter. \\
+\file{test\_cr3bp.py}         & Jacobi-constant drift; Lagrange root locations. \\
+\file{test\_transfers.py}     & Hohmann analytic; Lambert round-trip vs Kepler. \\
+\file{test\_optimization.py}  & 2-burn NLP matches Lambert; 3-burn improves. \\
+\file{test\_launch.py}        & Open-loop ascent reaches stable orbit. \\
+\file{test\_frames.py}        & EM-synodic round-trip; ECEF round-trip. \\
+\file{test\_ecef.py}          & GMST agreement with the front-end constant. \\
+\file{test\_body\_pole.py}    & Rodrigues rotation orthogonality; Earth = identity. \\
+\file{test\_timescales.py}    & Leap-second table boundaries; SPICE delegation. \\
+\file{test\_tle.py}           & SGP4 parse + propagate vs known epoch. \\
+\bottomrule
+\end{tabular}
+
+% ============================================================
+\section{Environments \& tasks}\label{sec:envs}
+% ============================================================
+
+Pixi (\file{pixi.toml}) defines three environments:
+
+\begin{itemize}[leftmargin=1.5em, itemsep=1pt]
+  \item \code{default} --- CPU-only: FastAPI, SciPy, SpiceyPy, CasADi,
+        pymsis, sgp4, httpx.
+  \item \code{gpu} --- adds JAX (\code{jax}, \code{jaxlib}); swap
+        \code{jaxlib} for a CUDA build on Linux + NVIDIA.
+  \item \code{full} --- adds Ray for heavy / batched compute.
+\end{itemize}
+
+Tasks:
+\begin{itemize}[leftmargin=1.5em, itemsep=1pt]
+  \item \code{pixi run dev}      --- start FastAPI on :8000 with reload.
+  \item \code{pixi run test}     --- run the pytest suite.
+  \item \code{pixi run lint}     --- ruff check.
+  \item \code{pixi run fmt}      --- ruff format.
+  \item \code{pixi run kernels}  --- (re)fetch + SHA256-verify SPICE kernels.
+\end{itemize}
+
+Front-end:
+\begin{itemize}[leftmargin=1.5em, itemsep=1pt]
+  \item \code{npm install} once.
+  \item \code{npm run dev}       --- Vite dev server on :5173.
+  \item \code{npm run build}     --- TypeScript + production build.
+  \item \code{npm run typecheck} --- no-emit \code{tsc}.
+\end{itemize}
+
+% ============================================================
+\section{Code-quality observations}\label{sec:review}
+% ============================================================
+
+A walk-through of the codebase surfaces the following structural strengths
+and a small number of soft spots worth noting for future work.
+
+\subsection{Strengths}
+\begin{itemize}[leftmargin=1.5em, itemsep=2pt]
+  \item \textbf{Convention discipline.}  Every dynamics function takes SI
+        in and returns SI out; UTC$\leftrightarrow$ET conversion sits at the
+        API edge only.  The same GMST constants are duplicated (intentionally)
+        between backend \code{frames.py} and front-end \code{gmst.ts} with a
+        comment pointing each at the other, which is more robust than trying
+        to share through an extra build step.
+  \item \textbf{Composable perturbations.}  The protocol
+        \code{(t, r, v) -> a} keeps the integrator free of any
+        \code{if drag\_enabled} branching.  Each perturbation is a closure
+        capturing its parameters, and \code{compose(*p)} sums them.  This is
+        why \code{PropagateRequest} can be a flat menu of toggles.
+  \item \textbf{Pre-flight planning.}  \code{newtonian.\_build\_propagation\_plan}
+        validates everything (overlapping burns, missing wet mass, manoeuvres
+        past horizon) before any integration begins.  The same plan feeds
+        both the eager and the chunked propagator, so the physics are
+        guaranteed identical.
+  \item \textbf{Jacobi constant as a free check.}  Every CR3BP propagation
+        re-emits $C(t)$ alongside the trajectory.  Tight default tolerances
+        ($10^{-12}$) keep drift below $10^{-10}$ over an L1 Lyapunov period.
+  \item \textbf{Universal-variable Lambert with Brent.}  Choosing Brent over
+        Newton avoids the need for a tuned initial guess and handles the
+        elliptic/parabolic/hyperbolic branches uniformly.  Catches and raises
+        for the degenerate 180$^\circ$ transfer.
+  \item \textbf{IPOPT setup notes.}  \code{optimization.py} carries the
+        history of why CVODES adaptive stepping is replaced by fixed-step
+        RK4 (line-search robustness) and why L-BFGS Hessians are used
+        (CVODES backward-mode sensitivities are unreliable).  These are
+        exactly the comments future contributors need.
+  \item \textbf{Offline reproducibility.}  SPICE kernels live in-repo
+        SHA256-pinned; the manifest is the authority and \code{fetch\_kernels}
+        is only needed to bump versions.  This is one of the few projects in
+        the ecosystem that runs end-to-end on a fresh clone with no network.
+\end{itemize}
+
+\subsection{Soft spots}
+\begin{itemize}[leftmargin=1.5em, itemsep=2pt]
+  \item \textbf{\code{main.ts} is large} ($\approx 2{,}800$ LOC).  As the
+        editor grows, splitting it into per-panel modules (or adopting a
+        light reactive store) would help.  Today the global DOM refs at the
+        top of the file are the de-facto state surface.
+  \item \textbf{SPICE is queried inside the RHS} for third-body and SRP
+        perturbations.  At 1 \code{spkezr} call per RHS evaluation it is
+        cheap, but a memoised batched ephemeris fetched once per arc would
+        be measurably faster for long, high-resolution runs.
+  \item \textbf{TEME $\leftrightarrow$ J2000 simplification.}  The TLE
+        ingest treats TEME as J2000.  This is fine for visualisation but a
+        precise IAU-2006/2000 rotation is the right Phase-3+ upgrade for
+        long-baseline conjunction or rendezvous work.
+  \item \textbf{Cylindrical SRP shadow.}  No penumbra.  Adequate for
+        LEO/MEO trade studies; for GEO station-keeping or eclipse-sensitive
+        operations a conical shadow model is a small extension.
+  \item \textbf{Drag co-rotation is constant-axis.}  Atmospheric drag uses
+        $v - \omega\hat z \times r$, which is correct for Earth but assumes
+        the body's spin axis aligns with J2000 $+Z$.  For lunar drag (not
+        currently a use case) the formula would need the pole-aligned
+        rotation that the $J_n$ path already does.
+  \item \textbf{Brent iteration count.}  \code{LambertResult.iterations}
+        is set to \code{max\_iter} because \code{scipy.optimize.brentq}
+        does not expose its iteration count.  Cosmetic.
+\end{itemize}
+
+% ============================================================
+\section{Future directions (from the README)}\label{sec:future}
+% ============================================================
+
+The README enumerates Phase 5 (real star field + astro-navigation) plus a
+"future / stretch" list (PN-GR, tesseral gravity, ground tracks, conjunction
+analysis) and an open "creativity" list (tour mode, AR star overlay,
+generative trajectory designer, etc.).  The roadmap document
+\file{docs/roadmap\_phase\_plan.tex} carries the full work-breakdown.
+
+% ============================================================
+\section*{References}
+\addcontentsline{toc}{section}{References}
+% ============================================================
+
+\begin{itemize}[leftmargin=1.5em, itemsep=1pt]
+  \item Battin, R.~H., \emph{An Introduction to the Mathematics and Methods
+        of Astrodynamics}, AIAA Education Series, revised ed., 1999.
+  \item Curtis, H.~D., \emph{Orbital Mechanics for Engineering Students},
+        4th ed., Butterworth-Heinemann, 2020.
+  \item Montenbruck, O., Gill, E., \emph{Satellite Orbits: Models, Methods,
+        and Applications}, Springer, 2000.
+  \item Vallado, D.~A., \emph{Fundamentals of Astrodynamics and
+        Applications}, 4th ed., Microcosm Press, 2013.
+  \item Yoshida, H., "Construction of higher order symplectic
+        integrators", \emph{Physics Letters A}, 150 (5,6,7), 1990.
+  \item Koon, W.~S., Lo, M.~W., Marsden, J.~E., Ross, S.~D., \emph{Dynamical
+        Systems, the Three-Body Problem and Space Mission Design}, Springer,
+        2011.
+  \item Pavlis, N.~K., Holmes, S.~A., Kenyon, S.~C., Factor, J.~K., "The
+        development and evaluation of the Earth Gravitational Model 2008
+        (EGM2008)", \emph{J. Geophys. Res.}, 117, B04406, 2012.
+  \item Archinal, B.~A.\ et al., "Report of the IAU Working Group on
+        Cartographic Coordinates and Rotational Elements: 2009",
+        \emph{Celestial Mechanics and Dynamical Astronomy}, 109(2), 2011.
+  \item NAIF SPICE Toolkit documentation, \url{https://naif.jpl.nasa.gov/naif/}.
+\end{itemize}
+
+\end{document}
