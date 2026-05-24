@@ -123,6 +123,19 @@
       <main>
         <canvas id="scene"></canvas>
         <aside id="editor">
+          <!-- Demo scenarios -- each is a complete recipe: ICs + maneuvers +
+               perturbations + integrator + view frame.  Loading a demo
+               populates the editor exactly as if the user had typed it. -->
+          <div class="row" style="gap:4px">
+            <label style="flex:1"
+                   title="Pre-built scenarios that exercise the solvers (Hohmann, Lambert, multi-burn NLP, CR3BP DC), the perturbation engine (J2, drag, SRP, 3rd-body), and the integrator selection. Selecting one fills the editor; click Apply to propagate.">Demo
+              <select id="demo-select">
+                <option value="">— pick a demo —</option>
+              </select>
+            </label>
+          </div>
+          <div class="info" id="demo-description" style="margin-bottom:6px;opacity:.7"></div>
+
           <!-- Top: scenario preset + propagation mode -->
           <div class="row" style="gap:4px">
             <label style="flex:1"
@@ -161,11 +174,14 @@
               </select>
             </label>
             <label style="flex:1"
-                   title="Rendering frame. Inertial J2000 keeps the camera in the stars' frame and lets Earth rotate; EM synodic locks Earth and Moon to fixed positions and the trajectory rotates instead.">View frame
+                   title="Rendering frame for the current trajectory. Pure visual toggle — the canonical J2000 state is preserved; the cached trajectory is re-projected (no re-propagation).">View frame
               <select id="ic-frame"
-                      title="Rendering frame. Inertial J2000 = stars-fixed (Earth rotates). EM synodic = Earth/Moon-fixed rotating frame, needed to see Lagrange-point geometry.">
-                <option value="J2000" title="Inertial J2000 view. Earth rotates at sidereal rate; Moon follows its real ephemeris.">Inertial J2000</option>
-                <option value="EM_SYNODIC" title="Earth–Moon synodic rotating frame. Earth and Moon appear stationary; trajectories show their three-body geometry. Requires SPICE for the transform.">EM synodic</option>
+                      title="Rendering frame. Switching is a pure visual transform: the canonical J2000 state is preserved and the current trajectory is re-projected through the chosen frame without re-propagation.">
+                <option value="J2000_EARTH" title="Inertial J2000 (Earth-centric). Stars-fixed; Earth wireframe rotates at sidereal rate.">Inertial J2000 (Earth)</option>
+                <option value="ECEF" title="Earth-Centred Earth-Fixed. Wireframe + coastline stationary; trajectory shows the ground-relative geometry. Useful for launch / ground-track planning.">ECEF (Earth-fixed)</option>
+                <option value="ECI_ROTATING" title="Earth-centric, rotates at ω⊕ but axes are frozen to J2000 at t0. Useful for keeping a launch site under the camera.">ECI-rotating (t0 frozen)</option>
+                <option value="EM_SYNODIC" title="Earth–Moon synodic rotating frame. Earth and Moon appear stationary; trajectories show their three-body geometry. Requires SPICE.">EM synodic (rotating)</option>
+                <option value="SE_SYNODIC" title="Sun–Earth synodic rotating frame. Earth at origin, Sun direction along +x. Use for SE L1/L2 missions (JWST, ACE). Requires SPICE.">SE synodic (rotating)</option>
               </select>
             </label>
           </div>
@@ -181,6 +197,7 @@
               <option value="elements" title="Classical Keplerian elements: semi-major axis a, eccentricity e, inclination i, RAAN Ω, argument of periapsis ω, true anomaly ν.">J2000 elements (km, deg)</option>
               <option value="ecef" title="Earth-Centred Earth-Fixed (rotating with Earth at ω⊕). The conversion to J2000 uses the Greenwich angle at the IC epoch.">ECEF / body-fixed (m, m/s)</option>
               <option value="cr3bp" title="Non-dimensional CR3BP state: lengths in mean Earth-Moon distance, time in 1/mean-motion. Used by the three-body propagator.">CR3BP non-dim (synodic)</option>
+              <option value="spaceport" title="Launch from a spaceport: pick a pad, set the launch azimuth and initial speed, and the ECEF state is rotated to J2000 at the configured epoch.">Spaceport launch (pad + azimuth)</option>
             </select>
           </div>
 
@@ -223,6 +240,24 @@
               <input id="ic-evz" type="number" step="10" placeholder="vz_ECEF (m/s)" title="Z velocity in ECEF (m/s)." />
             </div>
             <div class="info">ECEF state at the configured epoch. Converted to J2000 inertial via the Greenwich angle at t₀.</div>
+          </div>
+
+          <div id="ic-spaceport" style="display:none"
+               title="Launch from a spaceport pad. The pad position is fixed in ECEF (lat, lon, alt); the IC epoch picks the Greenwich angle that converts the pad's velocity (Earth's spin + your launch direction) to J2000 inertial.">
+            <div class="row" style="gap:4px">
+              <label style="flex:1" title="Launch site. Each pad's typical inclination range is shown after the name.">Pad
+                <select id="sp-port"></select>
+              </label>
+            </div>
+            <div class="row" style="gap:4px;margin-top:3px">
+              <label style="flex:1" title="Launch azimuth, clockwise from local North. 90° = due East (max use of Earth's spin); 0° = polar launch; 180° = retrograde.">Azimuth (deg, CW from N)
+                <input id="sp-azimuth" type="number" step="1" value="90" />
+              </label>
+              <label style="flex:1" title="Initial speed in the local horizontal plane (m/s). 0 = rocket sitting on the pad (only Earth's rotation carries it). Set this to the desired launch velocity if you want the propagator to start at SECO instead of liftoff.">Speed (m/s)
+                <input id="sp-speed" type="number" step="10" value="0" />
+              </label>
+            </div>
+            <div class="info">ECEF state at the configured epoch → converted to J2000 inertial. For a true ascent profile, use the Launch panel (gravity-turn ascent + circularization) instead of propagating from the pad directly.</div>
           </div>
 
           <div id="ic-cr3bp" style="display:none"

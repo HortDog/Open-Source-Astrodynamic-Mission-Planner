@@ -157,8 +157,9 @@ class TransformStatesRequest(BaseModel):
     direction: Literal[
         "to_synodic", "from_synodic",
         "to_ecef", "from_ecef",
+        "to_se_synodic", "from_se_synodic",
     ] = "to_synodic"
-    frame: Literal["EM_SYNODIC", "ECEF"] = "EM_SYNODIC"
+    frame: Literal["EM_SYNODIC", "ECEF", "SE_SYNODIC"] = "EM_SYNODIC"
     t_tdb: float
     t_offsets_s: list[float] | None = None
     states: list[tuple[float, float, float, float, float, float]]
@@ -637,13 +638,19 @@ async def transform_states(req: TransformStatesRequest) -> dict:
         )
 
     # Pick the transform pair based on the requested frame + direction.
-    inverse = req.direction in ("from_synodic", "from_ecef")
+    inverse = req.direction in ("from_synodic", "from_ecef", "from_se_synodic")
     if req.frame == "EM_SYNODIC":
         try:
             from oamp.frames import em_synodic_to_inertial, inertial_to_em_synodic
         except ImportError as e:
             raise HTTPException(status_code=503, detail=f"frames unavailable: {e}") from e
         fwd, inv = inertial_to_em_synodic, em_synodic_to_inertial
+    elif req.frame == "SE_SYNODIC":
+        try:
+            from oamp.frames import inertial_to_se_synodic, se_synodic_to_inertial
+        except ImportError as e:
+            raise HTTPException(status_code=503, detail=f"frames unavailable: {e}") from e
+        fwd, inv = inertial_to_se_synodic, se_synodic_to_inertial
     elif req.frame == "ECEF":
         from oamp.frames import ecef_to_j2000, j2000_to_ecef
         fwd, inv = j2000_to_ecef, ecef_to_j2000
@@ -660,13 +667,26 @@ async def transform_states(req: TransformStatesRequest) -> dict:
             out.append([*rr.tolist(), *vv.tolist()])
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
+
+    # length_scale / mean_motion are characteristic per-frame scales useful
+    # to the front-end for camera framing.  EM defaults; SE adjusts; ECEF
+    # reuses Earth's radius / sidereal rotation.
+    if req.frame == "SE_SYNODIC":
+        length_scale = 1.495978707e11  # 1 AU
+        mean_motion = 1.9909865927e-7   # 2*pi / sidereal year
+    elif req.frame == "ECEF":
+        length_scale = EARTH.radius
+        mean_motion = EARTH.omega
+    else:
+        length_scale = EM_LENGTH_M
+        mean_motion = EM_MEAN_MOTION_RAD_S
     return {
         "frame": req.frame,
         "direction": req.direction,
         "t_tdb": req.t_tdb,
         "states": out,
-        "length_scale_m": EM_LENGTH_M,
-        "mean_motion_rad_s": EM_MEAN_MOTION_RAD_S,
+        "length_scale_m": length_scale,
+        "mean_motion_rad_s": mean_motion,
     }
 
 

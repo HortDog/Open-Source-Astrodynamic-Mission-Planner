@@ -221,13 +221,21 @@ The default propagation frame is \textbf{J2000 / EME2000} --- equatorial
 mean of J2000.0 epoch.  Earth's mean rotation pole is $+Z$ by construction.
 Other bodies have a pole offset which the perturbation engine handles by
 rotating $r$ into a pole-aligned frame before evaluating $J_n$.  The set
-of frames recognised by the code is enumerated in \code{oamp.frames.Frame}:
+of frames recognised by the backend is enumerated in
+\code{oamp.frames.Frame}:
 
 \begin{itemize}[leftmargin=1.5em, itemsep=1pt]
-  \item \code{J2000\_EARTH} --- inertial, Earth-centric (default)
+  \item \code{J2000\_EARTH} --- inertial, Earth-centric (default, storage frame)
   \item \code{EM\_SYNODIC}  --- Earth--Moon barycentric rotating (SI)
+  \item \code{SE\_SYNODIC}  --- Sun--Earth barycentric rotating (SI)
   \item \code{ECEF}         --- Earth-fixed, rotates at $\omega_\oplus$
 \end{itemize}
+
+The front-end recognises additional \emph{visual} frames in
+\file{web/src/frames.ts} that don't need a backend transform:
+\code{ECI\_ROTATING} (axes frozen to J2000 at $t_0$, frame rotates at
+$\omega_\oplus$), and placeholders for \code{LVLH} and \code{RIC\_TRAJ}
+spacecraft-local frames.
 
 \subsection{Maneuvre frame}
 Impulsive $\Delta v$ vectors are submitted in the \textbf{RIC} (radial /
@@ -328,6 +336,14 @@ SPICE Moon state at TDB epoch $t$:
 Earth--Moon barycenter, not Earth) state in SI; the inverse is also provided.
 The frame is rigidly rotating in the dimensional sense, so the velocity
 transformation includes the $\omega \times r$ correction.
+
+\subsection{Sun--Earth synodic basis}
+\code{se\_synodic\_basis(t)} mirrors the EM construction with SUN as the
+SPICE observer and EARTH as the secondary; \code{inertial\_to\_se\_synodic}
+takes an Earth-centric J2000 state and returns a barycentric SE-synodic
+state with the Sun at $-(1-\mu_{SE})d_{SE}$ on $+x$ and Earth at $+\mu_{SE}
+d_{SE}$.  Used for Sun--Earth $L_1$/$L_2$ work (JWST, ACE, WIND).  Round-trip
+identity to $<1$\,cm in position over the 1\,AU baseline.
 
 % ============================================================
 \section{\texttt{oamp.timescales}}\label{sec:timescales}
@@ -711,8 +727,8 @@ server at \code{http://localhost:5173}.
 \code{POST /cr3bp/manifold}        & Invariant-manifold tube generation. \\
 \code{POST /cr3bp/wsb}             & WSB capture grid. \\
 \code{POST /transform/states}      & Batch frame transforms (J2000
-                                     $\leftrightarrow$ EM\_SYNODIC or
-                                     ECEF). \\
+                                     $\leftrightarrow$ EM\_SYNODIC,
+                                     SE\_SYNODIC, or ECEF). \\
 \code{POST /tle/parse}             & Parse user-supplied TLE; optionally
                                      propagate to \code{at\_utc}. \\
 \code{GET  /tle/\{norad\}}         & Fetch latest TLE from Celestrak. \\
@@ -795,6 +811,72 @@ level state.  Imported by \file{main.ts} and reusable by any panel that
 needs to convert a state array into a renderer-ready position/colour
 buffer.
 
+\subsection{\texttt{web/src/frames.ts} --- view-frame projections}
+
+The canonical-J2000 invariant lives here.  Every state stored in
+\code{editorState.\{rx..vz\}} is in J2000-Earth.  The view frame is a
+visualization-only projection applied AFTER propagation and never mutates
+the canonical state.
+
+\code{projectTrajectory(traj, frame, t0)} dispatches to one of:
+
+\begin{itemize}[leftmargin=1.5em, itemsep=1pt]
+  \item Local JS: \code{ECEF} (uses the shared GMST), \code{ECI\_ROTATING}
+        (rotates about $+Z$ by $\omega_\oplus t_{offset}$, axes frozen at
+        $t_0$).
+  \item Backend-assisted: \code{EM\_SYNODIC} and \code{SE\_SYNODIC} via the
+        \code{/transform/states} batch endpoint.
+  \item Identity (no-op): \code{J2000\_EARTH}, plus placeholders
+        \code{J2000\_MOON} / \code{LVLH} / \code{RIC\_TRAJ}.
+\end{itemize}
+
+\code{frameRoundTripError(traj, frame, t0)} returns
+$(r_{err}, v_{err})$ from a forward-then-inverse pass and is used by the
+front-end self-tests.
+
+\subsection{\texttt{web/src/spaceports.ts} --- launch-site library}
+
+A small catalogue of ten real launch pads (Kennedy, Vandenberg, Baikonur,
+Kourou, Tanegashima, Wenchang, Sriharikota, Plesetsk, Wallops, Rocket Lab),
+each with WGS-84 lat/lon/alt and typical inclination range.  Helpers:
+\code{geodeticToEcef}, \code{azimuthToEcefHorizontal},
+\code{spaceportInitialState(port, t0\_tdb, {azimuth\_deg, speed\_m\_s})}.
+The last produces a J2000 IC by converting (lat, lon, alt) and an azimuth-
+aligned local-horizontal velocity into ECEF, then rotating to J2000 using
+the GMST at the chosen epoch.  Used by the editor's
+\code{ic\_form: "spaceport"} input lens and by the \code{launch-falcon9}
+demo.
+
+\subsection{\texttt{web/src/demos/} --- scenario library}
+
+Twelve self-contained recipes.  Each module exports a \code{Demo} whose
+\code{build()} returns a \code{DemoScenario} (IC + maneuvers +
+perturbations + integrator + view frame).  Selecting a demo from the
+editor's dropdown calls \code{applyScenario(...)} which populates the
+editor exactly as if the user had typed it; the canonical Apply pipeline
+does the rest.  This converts demos from "look at this trajectory" into
+"here is how to set up X" --- they serve as teaching examples for the
+solvers, perturbations, and integrator choice.
+
+\begin{tabular}{@{}lll@{}}
+\toprule
+\textbf{Demo} & \textbf{Solver / API} & \textbf{Integrator} \\
+\midrule
+Circular LEO (ISS-like)                  & none (bare propagation) & DOP853 \\
+LEO $\to$ ISS Hohmann                    & \code{/optimize/hohmann} & DOP853 \\
+LEO $\to$ GEO bi-elliptic                & \code{/optimize/hohmann}$\times$2 & DOP853 \\
+GTO insertion (Lambert)                  & \code{/optimize/lambert} & DOP853 \\
+Cislunar TLI (Lambert + 3rd-body Moon)   & \code{/optimize/lambert} + SPICE & DOP853 \\
+EML2 planar Lyapunov (CR3BP + DC)        & \code{/cr3bp/periodic-orbit} & Verlet \\
+WSB capture                              & WSB grid (panel) & Verlet \\
+Multi-burn LEO $\to$ MEO                 & \code{/optimize/multi-burn} & DOP853 \\
+SSO + MSIS drag (30-day decay)           & MSIS density & Yoshida-4 \\
+Launch from KSC LC-39A (ECEF view)       & spaceport IC + ECEF view & DOP853 \\
+GEO + SRP + lunisolar (7 d)              & full perturbation menu & Yoshida-4 \\
+Live ISS from TLE                        & \code{/tle/\{norad\}} + TEME$\to$J2000 & DOP853 \\
+\bottomrule
+\end{tabular}
+
 \subsection{\texttt{web/src/api.ts} --- typed client}
 
 Mirrors every backend Pydantic model.  Exports:
@@ -865,6 +947,24 @@ exact same numerical constants as \code{oamp.frames}.
 Pure-functional 4$\times$4 matrix helpers: \code{mat4} (identity),
 \code{multiply}, \code{lookAt}, \code{perspective}.  Used by the renderer's
 camera pipeline.
+
+\subsection{Canonical-J2000 invariant + live view-frame switching}
+
+The editor enforces one simple invariant: \textbf{every state stored in
+\code{editorState.\{rx..vz\}} is in J2000-Earth}.  The four input lenses
+(Cartesian, Elements, ECEF, Spaceport, CR3BP) are projections of that
+canonical state, and switching between them is a round-trip via that
+canonical store.  Switching the \emph{view frame} (the rendering frame for
+the propagated trajectory) is a pure visual toggle --- it never mutates
+the canonical IC.
+
+When the user picks a new view frame and there is a cached trajectory,
+\code{rerenderInCurrentFrame(...)} re-projects the cached J2000 trajectory
+through \code{projectTrajectory} (which dispatches to local JS for ECEF /
+ECI\_ROTATING or to the \code{/transform/states} backend for synodic
+frames) and re-paints --- no propagation, no IC mutation.  This makes the
+view frame a planning aid: pick the frame that makes the geometry of the
+manoeuvre easiest to see, without losing your work.
 
 \subsection{\texttt{web/src/main.ts} --- mission editor}
 

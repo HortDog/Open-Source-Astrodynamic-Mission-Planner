@@ -18,7 +18,7 @@ from enum import StrEnum
 
 import numpy as np
 
-from oamp.dynamics.cr3bp import EM_MU
+from oamp.dynamics.cr3bp import EM_MU, SE_MU
 
 
 class Frame(StrEnum):
@@ -26,6 +26,7 @@ class Frame(StrEnum):
 
     J2000_EARTH = "J2000_EARTH"   # inertial, Earth-centric (default)
     EM_SYNODIC = "EM_SYNODIC"     # Earth–Moon barycentric rotating (SI units)
+    SE_SYNODIC = "SE_SYNODIC"     # Sun–Earth barycentric rotating (SI units)
     ECEF = "ECEF"                 # Earth-centred Earth-fixed (rotates at ω⊕)
 
 
@@ -226,3 +227,87 @@ def em_synodic_to_inertial(
     v_rot_inertial = np.asarray(v_syn, dtype=float) + np.cross(omega_syn, r_rot)
     R_inv = b.R_eci_to_syn.T  # rotation is orthogonal
     return R_inv @ r_rot, R_inv @ v_rot_inertial
+
+
+# --------------------------------------------------------------------------- #
+#  Sun--Earth synodic basis.  Mirror of `em_synodic_basis` with SUN as the
+#  observer and EARTH as the secondary -- so the resulting rotating frame is
+#  the canonical one for Sun--Earth Lagrange-point missions (JWST at SE-L2,
+#  ACE / WIND at SE-L1).  Earth-centric I/O for symmetry with `inertial_to_em_synodic`.
+# --------------------------------------------------------------------------- #
+
+
+@dataclass(frozen=True, slots=True)
+class SeSynodicBasis:
+    """Instantaneous Sun-Earth synodic basis at a TDB epoch."""
+
+    R_eci_to_syn: np.ndarray   # 3x3 rotation: J2000 -> SE-synodic
+    omega_eci: np.ndarray      # synodic-frame angular velocity in J2000 (rad/s)
+    d_se_m: float              # instantaneous Sun-Earth distance (m)
+
+
+def se_synodic_basis(t_tdb: float) -> SeSynodicBasis:
+    """Build the Sun-Earth synodic basis at TDB epoch (s).
+
+    The basis is anchored on the Earth-from-Sun vector and the orbit
+    plane.  Requires SPICE kernels.  Like `em_synodic_basis` this is the
+    instantaneous frame -- not strictly uniform-rotation given Earth's
+    e=0.0167 -- but matches standard SE rotating-frame convention.
+    """
+    from oamp import spice  # local import -- SPICE is optional
+
+    r_earth, v_earth = spice.body_state("EARTH", t_tdb, "SUN", "J2000")
+    r_earth = np.asarray(r_earth, dtype=float)
+    v_earth = np.asarray(v_earth, dtype=float)
+    d_se = float(np.linalg.norm(r_earth))
+    x_hat = r_earth / d_se
+    h = np.cross(r_earth, v_earth)
+    z_hat = h / np.linalg.norm(h)
+    y_hat = np.cross(z_hat, x_hat)
+    R = np.vstack((x_hat, y_hat, z_hat))
+    omega = h / (d_se * d_se)
+    return SeSynodicBasis(R_eci_to_syn=R, omega_eci=omega, d_se_m=d_se)
+
+
+def inertial_to_se_synodic(
+    r_eci: np.ndarray,
+    v_eci: np.ndarray,
+    t_tdb: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Transform an Earth-centric J2000 state to barycentric Sun-Earth synodic.
+
+    Returns ``(r_syn, v_syn)`` in SI.  Origin is the Sun-Earth barycenter;
+    Sun lies at ``(-(1-mu_se) * d_se, 0, 0)`` and Earth at
+    ``(mu_se * d_se, 0, 0)`` along the +x axis.  Input is Earth-centric so
+    the editor's J2000 states feed in directly; we translate by the Earth
+    position relative to the SE barycenter before rotating.
+    """
+    b = se_synodic_basis(t_tdb)
+    # Earth sits at (mu_se * d_se, 0, 0) in the synodic frame -- the
+    # editor's input state is referenced to Earth, so add the Earth offset
+    # in the SE frame, then rotate.
+    earth_in_syn = np.array([SE_MU * b.d_se_m, 0.0, 0.0])
+    r_earth_centric = np.asarray(r_eci, dtype=float)
+    # In SE synodic the Sun is at the barycenter minus (1-mu_se)*d_se on +x;
+    # an Earth-centric J2000 r maps to r_syn_at_earth = R . r_eci, then
+    # translate by the Earth-in-syn vector.
+    r_rot = b.R_eci_to_syn @ r_earth_centric + earth_in_syn
+    v_rot = b.R_eci_to_syn @ np.asarray(v_eci, dtype=float)
+    omega_syn = b.R_eci_to_syn @ b.omega_eci
+    v_rot = v_rot - np.cross(omega_syn, r_rot)
+    return r_rot, v_rot
+
+
+def se_synodic_to_inertial(
+    r_syn: np.ndarray,
+    v_syn: np.ndarray,
+    t_tdb: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Inverse of `inertial_to_se_synodic` -- SE synodic SI -> Earth-centric ECI."""
+    b = se_synodic_basis(t_tdb)
+    earth_in_syn = np.array([SE_MU * b.d_se_m, 0.0, 0.0])
+    r_rot_at_earth = np.asarray(r_syn, dtype=float) - earth_in_syn
+    omega_syn = b.R_eci_to_syn @ b.omega_eci
+    v_rot_inertial = np.asarray(v_syn, dtype=float) + np.cross(omega_syn, np.asarray(r_syn, dtype=float))
+    R_inv = b.R_eci_to_syn.T
+    return R_inv @ r_rot_at_earth, R_inv @ v_rot_inertial

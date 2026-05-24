@@ -12,6 +12,9 @@ phosphor-styled WebGPU sandbox frontend. AGPLv3.
   - `oamp.dynamics`   — `newtonian`, `integrators` (Verlet/Yoshida), `perturbations`, `cr3bp`, `frames`, `transfers`, `optimization`, `launch`, `atmosphere` (MSIS)
   - `oamp.spice`      — kernel manifest + SHA256-verified downloader + SI-unit query wrapper
   - `oamp.tle`        — SGP4 + Celestrak fetcher, with IAU 1976/1980 TEME→J2000 rotation
+- `web/src/frames.ts`    — view-frame projections (ECEF, ECI-rotating, EM/SE synodic) — pure visual toggle, canonical J2000 IC is preserved
+- `web/src/spaceports.ts` — 10-pad launch-site library + ECEF→J2000 IC helper
+- `web/src/demos/`       — 12 self-contained scenarios that pre-fill the editor as teaching examples
   - `oamp.timescales` — UTC ↔ TDB ET conversions
 - `web/` — Vite + TypeScript frontend (WebGPU)
   - `src/render/scene.ts`           — WebGPU thick-line renderer
@@ -194,7 +197,7 @@ If a wild idea is missing from this list, add it and open a PR.
 - `POST /cr3bp/periodic-orbit`    — Lyapunov differential correction
 - `POST /cr3bp/manifold`          — invariant manifold tube generation
 - `POST /cr3bp/wsb`               — weak-stability boundary capture grid
-- `POST /transform/states`        — frame transforms (J2000 ↔ EM_SYNODIC)
+- `POST /transform/states`        — frame transforms (J2000 ↔ EM_SYNODIC, SE_SYNODIC, or ECEF)
 - `POST /tle/parse`               — parse user-supplied TLE; optionally propagate to `at_utc`
 - `GET  /tle/{norad}`             — fetch latest TLE from Celestrak
 - `POST /spice/state`             — `(target, utc, observer, frame)` → r, v in SI

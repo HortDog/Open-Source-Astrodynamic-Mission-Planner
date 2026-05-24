@@ -64,6 +64,18 @@ import {
   tdbSecondsToUtcInput,
   utcToTdbSeconds,
 } from "./time";
+import {
+  frameIsInertial,
+  frameOriginIsEarth,
+  projectTrajectory,
+  type ViewFrame,
+} from "./frames";
+import {
+  findSpaceport,
+  spaceportInitialState,
+  SPACEPORTS,
+} from "./spaceports";
+import { DEMOS, findDemo, type DemoScenario } from "./demos";
 
 const status = document.getElementById("status")!;
 const version = document.getElementById("version")!;
@@ -1016,9 +1028,11 @@ type ManeuverRow = {
   dir_r: number; dir_i: number; dir_c: number;
 };
 
-type ViewFrame = "J2000" | "EM_SYNODIC";
+// `ViewFrame` is imported from `./frames` -- the canonical enum covers every
+// rendering frame the editor supports.  The storage frame for ICs is always
+// J2000_EARTH; this only controls how the propagated trajectory is rendered.
 type PropMode = "J2000" | "CR3BP";
-type IcForm = "cartesian" | "elements" | "ecef" | "cr3bp";
+type IcForm = "cartesian" | "elements" | "ecef" | "cr3bp" | "spaceport";
 type Integrator = "dop853" | "verlet" | "yoshida4";
 
 type EditorState = {
@@ -1055,7 +1069,7 @@ type EditorState = {
 
 const editorState: EditorState = {
   body: "EARTH",
-  frame: "J2000",
+  frame: "J2000_EARTH",
   mode: "J2000",
   ic_form: "cartesian",
   rx: R0, ry: 0, rz: 0,
@@ -1146,6 +1160,10 @@ function loadElementsPreset(
 // --------------------------------------------------------------------------- //
 
 let latestTrajectory: { t: number[]; states: number[][] } | null = null;
+// Cached J2000 trajectory for live view-frame switching: when the user picks
+// a new view frame we re-project this through `projectTrajectory` and
+// re-render, without hitting the propagator again.  Set by `applyEditor`.
+let latestJ2000Traj: { t: number[]; states: number[][]; t0_tdb: number } | null = null;
 let streamAbort: AbortController | null = null;
 
 // --------------------------------------------------------------------------- //
@@ -1325,12 +1343,46 @@ function readEcefToState(): void {
   (document.getElementById("ic-vz") as HTMLInputElement).value = String(v[2]);
 }
 
+function readSpaceportToState(): void {
+  const portId = (document.getElementById("sp-port") as HTMLSelectElement).value;
+  const port = findSpaceport(portId);
+  if (!port) return;
+  const az = parseFloat((document.getElementById("sp-azimuth") as HTMLInputElement).value);
+  const sp = parseFloat((document.getElementById("sp-speed") as HTMLInputElement).value);
+  const azimuth_deg = Number.isFinite(az) ? az : 90;
+  const speed_m_s = Number.isFinite(sp) ? sp : 0;
+  const { r, v } = spaceportInitialState(port, editorState.t0_tdb, { azimuth_deg, speed_m_s });
+  if (!Number.isFinite(r[0])) return;
+  editorState.rx = r[0]; editorState.ry = r[1]; editorState.rz = r[2];
+  editorState.vx = v[0]; editorState.vy = v[1]; editorState.vz = v[2];
+  // Mirror into the Cartesian inputs so the user can flip lenses.
+  (document.getElementById("ic-rx") as HTMLInputElement).value = String(r[0]);
+  (document.getElementById("ic-ry") as HTMLInputElement).value = String(r[1]);
+  (document.getElementById("ic-rz") as HTMLInputElement).value = String(r[2]);
+  (document.getElementById("ic-vx") as HTMLInputElement).value = String(v[0]);
+  (document.getElementById("ic-vy") as HTMLInputElement).value = String(v[1]);
+  (document.getElementById("ic-vz") as HTMLInputElement).value = String(v[2]);
+}
+
+function populateSpaceportDropdown(): void {
+  const sel = document.getElementById("sp-port") as HTMLSelectElement | null;
+  if (!sel || sel.options.length > 0) return;
+  for (const port of SPACEPORTS) {
+    const opt = document.createElement("option");
+    opt.value = port.id;
+    opt.textContent = `${port.name} (${port.country}, i ${port.inclinations_deg[0]}-${port.inclinations_deg[1]}°)`;
+    opt.title = `Lat ${port.lat_deg.toFixed(3)}°, lon ${port.lon_deg.toFixed(3)}°, alt ${port.altitude_m} m`;
+    sel.appendChild(opt);
+  }
+}
+
 function updateIcFormVisibility(): void {
   const form = editorState.ic_form;
   (document.getElementById("ic-cartesian") as HTMLElement).style.display = form === "cartesian" ? "block" : "none";
   (document.getElementById("ic-elements")  as HTMLElement).style.display = form === "elements"  ? "block" : "none";
   (document.getElementById("ic-ecef")      as HTMLElement).style.display = form === "ecef"      ? "block" : "none";
   (document.getElementById("ic-cr3bp")     as HTMLElement).style.display = form === "cr3bp"     ? "block" : "none";
+  (document.getElementById("ic-spaceport") as HTMLElement).style.display = form === "spaceport" ? "block" : "none";
 }
 
 function readIc(): void {
@@ -1347,6 +1399,8 @@ function readIc(): void {
     readElementsToState();
   } else if (editorState.ic_form === "ecef") {
     readEcefToState();
+  } else if (editorState.ic_form === "spaceport") {
+    readSpaceportToState();
   } else if (editorState.ic_form === "cr3bp") {
     editorState.cr_x = n("cr-x"); editorState.cr_y = n("cr-y"); editorState.cr_z = n("cr-z");
     editorState.cr_vx = n("cr-vx"); editorState.cr_vy = n("cr-vy"); editorState.cr_vz = n("cr-vz");
@@ -1699,17 +1753,85 @@ function drawSeries(times: number[], values: number[], label: string): void {
   }
 }
 
+/** Re-project the cached J2000 trajectory through the current view frame
+ *  and re-render -- no propagation, no IC mutation.  Bound to the view-frame
+ *  selector's change event so flipping the dropdown is instantaneous. */
+async function rerenderInCurrentFrame(renderer: Renderer): Promise<void> {
+  if (!latestJ2000Traj) return;
+  const { t, states, t0_tdb } = latestJ2000Traj;
+  const b = BODY[editorState.body];
+
+  // Project the cached J2000 trajectory into the new view frame.
+  let renderedStates = states;
+  let synodicActive = false;
+  if (editorState.frame !== "J2000_EARTH" && editorState.body === "EARTH") {
+    try {
+      const proj = await projectTrajectory({ t, states }, editorState.frame, t0_tdb);
+      renderedStates = proj.states;
+      synodicActive = editorState.frame === "EM_SYNODIC";
+    } catch {
+      setStatus(`${editorState.frame} projection failed -- showing J2000`);
+    }
+  }
+
+  // Auto-scale to fit + central-body rendering.
+  let maxR = 0;
+  for (const s of renderedStates) {
+    const r = Math.hypot(s[0]!, s[1]!, s[2]!);
+    if (r > maxR) maxR = r;
+  }
+  const willRenderMoon = synodicActive || (editorState.body === "EARTH" && editorState.third_body_moon);
+  const moonRange = 4.0e8;
+  const sceneScale = willRenderMoon
+    ? Math.max(b.radius * 1.1, maxR * 1.2, moonRange * 1.2)
+    : Math.max(b.radius * 1.1, maxR * 1.2);
+  renderer.setSceneScale(sceneScale);
+  renderer.setCentralBody(b.radius, editorState.body, b.polar_radius);
+
+  if (synodicActive) {
+    latestMoonR = [EM_LENGTH_M, 0, 0];
+    moonTrackT = null; moonTrackR = null;
+    renderer.setSecondaryBody(latestMoonR, BODY.MOON.radius);
+  } else if (!frameOriginIsEarth(editorState.frame)) {
+    // Frames whose origin isn't Earth (e.g. SE_SYNODIC has origin near Sun)
+    // shouldn't render the Moon as a static landmark.
+    moonTrackT = null; moonTrackR = null; latestMoonR = null;
+    renderer.setSecondaryBody(null, 0);
+  }
+
+  // Recompute manoeuvre phase colours -- they depend on `t` and the maneuver
+  // list, both frame-invariant.
+  const phaseTimes = [0, ...editorState.maneuvers.map((m) => m.t_offset_s).sort((a, b) => a - b)];
+  const phaseColors = phaseTimes.map((_, i) => {
+    if (i === 0) return C_DEPART;
+    if (i === phaseTimes.length - 1) return C_ARRIVE;
+    return C_TRANSFER;
+  });
+  const burnWindows = editorState.maneuvers
+    .filter((m) => m.kind === "finite")
+    .map((m): [number, number] => [m.t_offset_s, m.t_offset_s + m.duration_s]);
+  const colors = phaseColors.length > 1
+    ? applyBurnWindows(colorByPhases(t, phaseTimes, phaseColors), t, burnWindows)
+    : burnWindows.length > 0
+      ? applyBurnWindows(colorByPhases(t, [0], [C_DEPART]), t, burnWindows)
+      : undefined;
+  paintTrajectory(statesToPositions(renderedStates), colors);
+  setActiveTrajectory(t, renderedStates);
+  latestTrajectory = { t, states: renderedStates };
+  redrawFooterChart();
+}
+
 async function applyEditor(renderer: Renderer): Promise<void> {
   readIc();
   readPerturbations();
   validateIc();
   const b = BODY[editorState.body];
 
-  // Drive the Earth rotation: synodic / CR3BP views freeze it (the frame
-  // absorbs the spin), inertial views track GMST. Record the mission epoch
-  // so the scrub handler can compute θ_G at any future tick.
+  // Drive the Earth rotation: inertial frames let the wireframe rotate at
+  // GMST; rotating/fixed frames freeze it because the frame absorbs the spin.
+  // Record the mission epoch so the scrub handler can compute θ_G later.
   activeEpochTdb = editorState.t0_tdb;
-  rotateEarth = editorState.mode === "J2000" && editorState.frame === "J2000";
+  rotateEarth = editorState.mode === "J2000" && frameIsInertial(editorState.frame);
 
   // ---- CR3BP path: non-dimensional propagation through /cr3bp/propagate. ----
   if (editorState.mode === "CR3BP") {
@@ -1839,30 +1961,25 @@ async function applyEditor(renderer: Renderer): Promise<void> {
     data = await propagate(propReq);
   }
 
-  // Frame post-processing.  When the user selects EM_SYNODIC, transform the
-  // trajectory states through the backend so the Earth--Moon line is along
-  // +x and both primaries appear stationary.  This requires SPICE kernels;
-  // fall back silently to inertial on error.
-  const wantSynodic = editorState.frame === "EM_SYNODIC" && editorState.body === "EARTH";
+  // Cache the J2000 trajectory unconditionally so a later view-frame switch
+  // can re-project without re-propagating.
+  latestJ2000Traj = { t: data.t, states: data.states, t0_tdb: editorState.t0_tdb };
+
+  // Project the J2000 trajectory into the current view frame.  Every frame
+  // is handled by the same pipeline -- EM_SYNODIC isn't special anymore.
   let renderedStates = data.states;
   let synodicActive = false;
-  if (wantSynodic) {
+  if (editorState.frame !== "J2000_EARTH" && editorState.body === "EARTH") {
     try {
-      const tr = await transformStates({
-        direction: "to_synodic",
-        t_tdb: 0.0,  // J2000-relative reference; the per-state offsets carry the rest
-        t_offsets_s: data.t,
-        states: data.states,
-      });
-      // Backend returns barycentric synodic; shift origin to Earth-center so
-      // the central-body wireframe at (0,0,0) lines up.
-      const xShift = EM_MU_FRONTEND * EM_LENGTH_M;
-      renderedStates = tr.states.map((s) => [
-        s[0]! + xShift, s[1]!, s[2]!, s[3]!, s[4]!, s[5]!,
-      ]);
-      synodicActive = true;
+      const proj = await projectTrajectory(
+        { t: data.t, states: data.states },
+        editorState.frame,
+        editorState.t0_tdb,
+      );
+      renderedStates = proj.states;
+      synodicActive = editorState.frame === "EM_SYNODIC";
     } catch {
-      setStatus("EM_SYNODIC requires SPICE kernels — falling back to J2000");
+      setStatus(`${editorState.frame} projection failed -- showing J2000`);
     }
   }
 
@@ -1967,9 +2084,65 @@ async function applyEditor(renderer: Renderer): Promise<void> {
   );
 }
 
+/** Load a complete demo scenario into the editor's canonical state.  Mirrors
+ *  the manual user flow: pick a preset / form / perturbations / integrator /
+ *  view frame, then "Apply".  The trajectory is left to the caller. */
+function applyScenario(s: DemoScenario): void {
+  editorState.body = s.body;
+  editorState.frame = s.view_frame;
+  editorState.mode = s.mode;
+  editorState.ic_form = s.mode === "CR3BP" ? "cr3bp" : "cartesian";
+  editorState.integrator = s.integrator;
+  editorState.t0_tdb = s.t0_tdb ?? 0;
+  editorState.duration_s = s.duration_s;
+  editorState.steps = s.steps ?? 600;
+  editorState.initial_mass_kg = s.initial_mass_kg ?? 1000;
+  if (s.r && s.v) {
+    editorState.rx = s.r[0]; editorState.ry = s.r[1]; editorState.rz = s.r[2];
+    editorState.vx = s.v[0]; editorState.vy = s.v[1]; editorState.vz = s.v[2];
+  }
+  if (s.cr_state) {
+    [editorState.cr_x, editorState.cr_y, editorState.cr_z,
+     editorState.cr_vx, editorState.cr_vy, editorState.cr_vz] = s.cr_state;
+  }
+  if (s.cr_mu !== undefined) editorState.cr_mu = s.cr_mu;
+  if (s.cr_tfin !== undefined) editorState.cr_tfin = s.cr_tfin;
+
+  editorState.maneuvers = (s.maneuvers ?? []).map((m) => {
+    if (m.kind === "impulsive") {
+      return {
+        kind: "impulsive", t_offset_s: m.t_offset_s,
+        dv_r: m.dv_ric[0], dv_i: m.dv_ric[1], dv_c: m.dv_ric[2],
+        duration_s: 300, thrust_n: 1000, isp_s: 300,
+        dir_r: 0, dir_i: 1, dir_c: 0,
+      };
+    }
+    return {
+      kind: "finite", t_offset_s: m.t_offset_s,
+      dv_r: 0, dv_i: 0, dv_c: 0,
+      duration_s: m.duration_s, thrust_n: m.thrust_n, isp_s: m.isp_s,
+      dir_r: m.dir_ric[0], dir_i: m.dir_ric[1], dir_c: m.dir_ric[2],
+    };
+  });
+
+  const p = s.perturbations ?? {};
+  editorState.j2 = p.j2 ?? false;
+  editorState.jn_max = p.jn_max ?? 2;
+  editorState.drag = p.drag ?? false;
+  editorState.drag_model = p.drag_model ?? "exponential";
+  editorState.srp = p.srp ?? false;
+  editorState.third_body_moon = p.third_body_moon ?? false;
+  editorState.third_body_sun = p.third_body_sun ?? false;
+
+  fillIc();
+  fillPerturbations();
+  renderManeuverList();
+  validateIc();
+}
+
 function resetEditor(): void {
   editorState.body = "EARTH";
-  editorState.frame = "J2000";
+  editorState.frame = "J2000_EARTH";
   editorState.mode = "J2000";
   editorState.ic_form = "cartesian";
   editorState.steps = 400;
@@ -2505,6 +2678,21 @@ async function main(): Promise<void> {
       applyEditor(renderer).catch((err) => setStatus(`preset apply failed: ${(err as Error).message}`));
     });
 
+  // ---- View frame selector — pure visual toggle ----
+  // Switching the view frame must NOT touch the canonical J2000 IC.  When
+  // there's a cached trajectory we re-project + re-paint it through the
+  // chosen frame; otherwise the new frame just takes effect on the next
+  // Apply.  This makes the frame dropdown a planning aid: pick the frame
+  // that makes the geometry of the manoeuvre easiest to see.
+  (document.getElementById("ic-frame") as HTMLSelectElement)
+    .addEventListener("change", (e) => {
+      editorState.frame = (e.target as HTMLSelectElement).value as ViewFrame;
+      rotateEarth = editorState.mode === "J2000" && frameIsInertial(editorState.frame);
+      if (!latestJ2000Traj) return;
+      void rerenderInCurrentFrame(renderer)
+        .catch((err) => setStatus(`view-frame projection: ${(err as Error).message}`));
+    });
+
   // ---- IC-form (Cartesian / Elements / ECEF / CR3BP) toggle ----
   // Every J2000-family lens (cartesian, elements, ecef) reads to and writes
   // from the same canonical `(rx..vz)` store. Switching is a round-trip:
@@ -2513,12 +2701,22 @@ async function main(): Promise<void> {
     .addEventListener("change", (e) => {
       const newForm = (e.target as HTMLSelectElement).value as IcForm;
       // Capture the current lens contents into canonical J2000 before flipping.
-      if (editorState.ic_form === "elements" && newForm !== "elements") readElementsToState();
-      if (editorState.ic_form === "ecef"     && newForm !== "ecef")     readEcefToState();
+      if (editorState.ic_form === "elements"  && newForm !== "elements")  readElementsToState();
+      if (editorState.ic_form === "ecef"      && newForm !== "ecef")      readEcefToState();
+      if (editorState.ic_form === "spaceport" && newForm !== "spaceport") readSpaceportToState();
       editorState.ic_form = newForm;
       // Repopulate the destination lens from canonical.
       if (newForm === "elements") fillElementsFromState();
       if (newForm === "ecef")     fillEcefFromState();
+      if (newForm === "spaceport") {
+        // Default dropdown to KSC if nothing's been selected yet; the user's
+        // canonical J2000 state is unchanged -- entering the spaceport lens
+        // displays the pad parameters that *produced* it (if any).
+        populateSpaceportDropdown();
+        const sel = document.getElementById("sp-port") as HTMLSelectElement;
+        if (sel && !sel.value) sel.value = "ksc-39a";
+        readSpaceportToState();
+      }
       if (newForm === "cr3bp") editorState.mode = "CR3BP";
       else if (editorState.mode === "CR3BP") editorState.mode = "J2000";
       (document.getElementById("ic-mode") as HTMLSelectElement).value = editorState.mode;
@@ -2614,6 +2812,44 @@ async function main(): Promise<void> {
   (document.getElementById("btn-lc-run") as HTMLButtonElement).addEventListener("click", () => {
     runLaunchPanel(renderer).catch((e) =>
       ((document.getElementById("lc-info") as HTMLElement).textContent = `error: ${(e as Error).message}`));
+  });
+
+  // ---- Demo dropdown population + change handler ----
+  const demoSelect = document.getElementById("demo-select") as HTMLSelectElement | null;
+  const demoDesc = document.getElementById("demo-description");
+  if (demoSelect) {
+    for (const d of DEMOS) {
+      const opt = document.createElement("option");
+      opt.value = d.id;
+      opt.textContent = d.name;
+      opt.title = d.description;
+      demoSelect.appendChild(opt);
+    }
+    demoSelect.addEventListener("change", async (e) => {
+      const id = (e.target as HTMLSelectElement).value;
+      if (!id) { if (demoDesc) demoDesc.textContent = ""; return; }
+      const demo = findDemo(id);
+      if (!demo) return;
+      setStatus(`loading demo: ${demo.name} ...`);
+      if (demoDesc) demoDesc.textContent = demo.description;
+      try {
+        const scenario = await demo.build();
+        applyScenario(scenario);
+        await applyEditor(renderer);
+      } catch (err) {
+        setStatus(`demo ${demo.id} failed: ${(err as Error).message}`);
+      }
+    });
+  }
+
+  // ---- Spaceport dropdown population + change handlers ----
+  populateSpaceportDropdown();
+  ["sp-port", "sp-azimuth", "sp-speed"].forEach((id) => {
+    document.getElementById(id)?.addEventListener("change", () => {
+      if (editorState.ic_form !== "spaceport") return;
+      readSpaceportToState();
+      validateIc();
+    });
   });
 
   // ---- Restore autosaved mission, if any ----

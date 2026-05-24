@@ -300,9 +300,10 @@ export async function cr3bpLagrange(
 }
 
 export type TransformDirection =
-  | "to_synodic" | "from_synodic"
-  | "to_ecef"    | "from_ecef";
-export type TransformFrame = "EM_SYNODIC" | "ECEF";
+  | "to_synodic"    | "from_synodic"
+  | "to_ecef"       | "from_ecef"
+  | "to_se_synodic" | "from_se_synodic";
+export type TransformFrame = "EM_SYNODIC" | "ECEF" | "SE_SYNODIC";
 
 export type TransformStatesResponse = {
   frame: TransformFrame;
@@ -324,7 +325,9 @@ export async function transformStates(req: {
   // server requires both, so we pre-fill `frame` if the caller used a
   // direction that uniquely identifies one (e.g. `to_ecef` → `ECEF`).
   const frame: TransformFrame = req.frame
-    ?? (req.direction === "to_ecef" || req.direction === "from_ecef" ? "ECEF" : "EM_SYNODIC");
+    ?? (req.direction === "to_ecef" || req.direction === "from_ecef" ? "ECEF"
+        : req.direction === "to_se_synodic" || req.direction === "from_se_synodic" ? "SE_SYNODIC"
+        : "EM_SYNODIC");
   const r = await fetch("/api/transform/states", {
     method: "POST",
     headers: { "content-type": "application/json" },

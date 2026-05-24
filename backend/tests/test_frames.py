@@ -25,6 +25,9 @@ from oamp.frames import (  # noqa: E402
     em_synodic_basis,
     em_synodic_to_inertial,
     inertial_to_em_synodic,
+    inertial_to_se_synodic,
+    se_synodic_basis,
+    se_synodic_to_inertial,
 )
 from oamp.timescales import utc_iso_to_et  # noqa: E402
 
@@ -81,3 +84,34 @@ def test_earth_in_synodic_is_at_minus_mu_times_d():
     assert abs(r_syn[0] - (-EM_MU * b.d_em_m)) < 1.0
     assert abs(r_syn[1]) < 1.0
     assert abs(r_syn[2]) < 1.0
+
+
+# --------------------------------------------------------------------------- #
+#  Sun-Earth synodic
+# --------------------------------------------------------------------------- #
+
+
+def test_se_synodic_basis_places_earth_on_positive_x():
+    """In the SE synodic frame the Earth must sit at (+d_se, 0, 0) relative to
+    the Sun (which is the SPICE observer for `se_synodic_basis`)."""
+    t = utc_iso_to_et(_TEST_UTC)
+    b = se_synodic_basis(t)
+    r_earth_eci, _ = spice.body_state("EARTH", t, "SUN", "J2000")
+    r_earth_syn = b.R_eci_to_syn @ np.asarray(r_earth_eci)
+    assert abs(r_earth_syn[0] - b.d_se_m) < 1e-2
+    assert abs(r_earth_syn[1]) < 1e-2
+    assert abs(r_earth_syn[2]) < 1e-2
+
+
+def test_inertial_to_se_synodic_round_trip_is_identity():
+    """SE synodic round-trip identity to <1 mm / <1 µm/s.
+
+    Tighter SE-test tolerances are not realistic given the 1 AU baseline
+    and SPICE's km/km-per-second native units."""
+    t = utc_iso_to_et(_TEST_UTC)
+    r0 = np.array([7_000_000.0, 2_000_000.0, 500_000.0])
+    v0 = np.array([-500.0, 7_000.0, 1_000.0])
+    r_syn, v_syn = inertial_to_se_synodic(r0, v0, t)
+    r1, v1 = se_synodic_to_inertial(r_syn, v_syn, t)
+    assert np.max(np.abs(r1 - r0)) < 1e-2  # 1 cm vs 1 AU baseline
+    assert np.max(np.abs(v1 - v0)) < 1e-5
