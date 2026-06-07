@@ -101,6 +101,13 @@ export type Renderer = {
 
 const LINE_WIDTH = 6; // pixels
 
+// Global draw order. The depth-only occluder sphere (renderOrder -1) goes
+// first, then all dotted occluded passes, then all solid visible passes, so
+// foreground solids cover background dotted lines. "always" overlays sit above
+// everything with renderOrder >= 10.
+const OCCLUDED_RENDER_ORDER = 0;
+const VISIBLE_RENDER_ORDER = 1;
+
 function nullRenderer(kind: "none" | "webgl2-fallback" = "none"): Renderer {
   return {
     kind,
@@ -372,18 +379,25 @@ class ThickLines {
       if (opts.always) { m.depthTest = false; m.depthWrite = false; }
       return m;
     };
-    const order = opts.renderOrder ?? 0;
+    // three sorts opaque objects by depth within a renderOrder, which doesn't
+    // preserve the old renderer's fixed draw order. We must draw every occluded
+    // (greater-depth, no depth write) dotted pass BEFORE every visible solid
+    // pass, otherwise a background dotted line can paint over a foreground solid
+    // one (occluded lines appearing "on top"). Visible passes write depth and
+    // so cover the dotted passes wherever the solid line is actually in front.
+    // "always" overlays (markers/axes) keep their explicit high renderOrder.
+    const visOrder = opts.always ? (opts.renderOrder ?? 0) : VISIBLE_RENDER_ORDER;
 
     const visMat = mkMat(false);
     visMat.depthFunc = LessEqualDepth;
-    this.passes.push(new LinePass(parent, visMat, order, !!opts.dashedVisible));
+    this.passes.push(new LinePass(parent, visMat, visOrder, !!opts.dashedVisible));
     this.materials.push(visMat);
 
     if (opts.occluded) {
       const occMat = mkMat(true);
       occMat.depthFunc = GreaterDepth;
       occMat.depthWrite = false;
-      this.passes.push(new LinePass(parent, occMat, order, true));
+      this.passes.push(new LinePass(parent, occMat, OCCLUDED_RENDER_ORDER, true));
       this.materials.push(occMat);
     }
   }
