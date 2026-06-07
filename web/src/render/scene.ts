@@ -243,19 +243,47 @@ function buildAxes(len: number): Float32Array<ArrayBuffer> {
 //  "always" lines drop depth testing entirely and float on top.
 // --------------------------------------------------------------------------- //
 
-// `@types/three` doesn't surface the fat-line uniform fields that
+// `@types/three` doesn't surface the fat-line `resolution` field that
 // Line2NodeMaterial inherits from LineMaterial's defaults at runtime.
 type FatLineMaterial = Line2NodeMaterial & {
   resolution: Vector2;
-  dashScale: number;
 };
 
 type ThickOpts = {
-  occluded?: boolean;       // add a dashed greater-depth pass
-  dashedVisible?: boolean;  // dash the visible pass too (future trajectory)
+  occluded?: boolean;       // add a dotted greater-depth pass
+  dashedVisible?: boolean;  // dot the visible pass too (future trajectory)
   always?: boolean;         // no depth test, render on top
   renderOrder?: number;
 };
+
+// Line2NodeMaterial's shader-based dashing is non-functional under the WebGPU
+// backend in three r184 (the dash discard is flagged "todo - FIX" upstream and
+// renders solid). We fake the dotted look by decimating the segment list — keep
+// DOT_ON segments, drop DOT_OFF — which is backend-independent. The cut is
+// index-based, so denser-sampled stretches get finer dots; good enough for the
+// occluded-line and future-trajectory cues.
+const DOT_ON = 1;
+const DOT_OFF = 3;
+
+function decimateSegList(
+  pos: Float32Array,
+  col: Float32Array,
+  segs: number,
+): { pos: Float32Array; col: Float32Array; segs: number } {
+  const period = DOT_ON + DOT_OFF;
+  let kept = 0;
+  for (let s = 0; s < segs; s++) if (s % period < DOT_ON) kept++;
+  const p = new Float32Array(kept * 6);
+  const c = new Float32Array(kept * 6);
+  let o = 0;
+  for (let s = 0; s < segs; s++) {
+    if (s % period >= DOT_ON) continue;
+    p.set(pos.subarray(s * 6, s * 6 + 6), o);
+    c.set(col.subarray(s * 6, s * 6 + 6), o);
+    o += 6;
+  }
+  return { pos: p, col: c, segs: kept };
+}
 
 // One pass = one fat-line mesh backed by preallocated, dynamically-updated
 // instance buffers. We update the buffers IN PLACE (writeBuffer) and control
@@ -271,9 +299,8 @@ class LinePass {
   private capacity = 0;       // segments
   private posBuf: InstancedInterleavedBuffer | null = null; // stride 6: xyz xyz
   private colBuf: InstancedInterleavedBuffer | null = null; // stride 6: rgb rgb
-  private distBuf: InstancedInterleavedBuffer | null = null; // stride 2: d0 d1
 
-  constructor(parent: Group, mat: FatLineMaterial, renderOrder: number) {
+  constructor(parent: Group, mat: FatLineMaterial, renderOrder: number, readonly dotted: boolean) {
     this.geom = new LineSegmentsGeometry();
     this.mesh = new LineSegments2(this.geom, mat);
     this.mesh.frustumCulled = false;
@@ -292,21 +319,18 @@ class LinePass {
   private ensureCapacity(segs: number): void {
     if (segs <= this.capacity) return;
     const cap = Math.max(segs, this.capacity * 2, 64);
-    const mk = (stride: number): InstancedInterleavedBuffer => {
-      const b = new InstancedInterleavedBuffer(new Float32Array(cap * stride), stride, 1);
+    const mk = (): InstancedInterleavedBuffer => {
+      const b = new InstancedInterleavedBuffer(new Float32Array(cap * 6), 6, 1);
       b.setUsage(DynamicDrawUsage);
       return b;
     };
     const geom = new LineSegmentsGeometry();
-    this.posBuf  = mk(6);
-    this.colBuf  = mk(6);
-    this.distBuf = mk(2);
+    this.posBuf = mk();
+    this.colBuf = mk();
     geom.setAttribute("instanceStart",      new InterleavedBufferAttribute(this.posBuf, 3, 0));
     geom.setAttribute("instanceEnd",        new InterleavedBufferAttribute(this.posBuf, 3, 3));
     geom.setAttribute("instanceColorStart", new InterleavedBufferAttribute(this.colBuf, 3, 0));
     geom.setAttribute("instanceColorEnd",   new InterleavedBufferAttribute(this.colBuf, 3, 3));
-    geom.setAttribute("instanceDistanceStart", new InterleavedBufferAttribute(this.distBuf, 1, 0));
-    geom.setAttribute("instanceDistanceEnd",   new InterleavedBufferAttribute(this.distBuf, 1, 1));
     this.geom = geom;
     this.mesh.geometry = geom;
     this.capacity = cap;
@@ -314,23 +338,16 @@ class LinePass {
 
   /** `pos`/`col` are deinterleaved arrays of length segs*6 (xyz xyz / rgb rgb). */
   set(pos: Float32Array, col: Float32Array, segs: number): void {
+    if (this.dotted) {
+      const d = decimateSegList(pos, col, segs);
+      pos = d.pos; col = d.col; segs = d.segs;
+    }
+    if (segs === 0) { this.clear(); return; }
     this.ensureCapacity(segs);
-    const pb = this.posBuf!, cb = this.colBuf!, db = this.distBuf!;
+    const pb = this.posBuf!, cb = this.colBuf!;
     pb.array.set(pos.subarray(0, segs * 6));
     cb.array.set(col.subarray(0, segs * 6));
-    // Cumulative segment distances for dashing (mirrors computeLineDistances).
-    const da = db.array as Float32Array;
-    let acc = 0;
-    for (let s = 0; s < segs; s++) {
-      const o = s * 6;
-      const dx = pos[o + 3]! - pos[o]!;
-      const dy = pos[o + 4]! - pos[o + 1]!;
-      const dz = pos[o + 5]! - pos[o + 2]!;
-      da[s * 2] = acc;
-      acc += Math.hypot(dx, dy, dz);
-      da[s * 2 + 1] = acc;
-    }
-    pb.needsUpdate = true; cb.needsUpdate = true; db.needsUpdate = true;
+    pb.needsUpdate = true; cb.needsUpdate = true;
     this.geom.instanceCount = segs;
     this.mesh.visible = true;
   }
@@ -346,30 +363,27 @@ class ThickLines {
   readonly materials: FatLineMaterial[] = [];
 
   constructor(parent: Group, resolution: Vector2, opts: ThickOpts = {}) {
-    const mkMat = (dashed: boolean, dim: boolean): FatLineMaterial => {
-      const m = new Line2NodeMaterial() as FatLineMaterial;
+    const mkMat = (dim: boolean): FatLineMaterial => {
+      const m = new Line2NodeMaterial({ vertexColors: true }) as FatLineMaterial;
       m.linewidth = LINE_WIDTH;
-      m.vertexColors = true;
       m.worldUnits = false;
       m.resolution = resolution;
-      m.dashed = dashed;
-      if (dashed) { m.dashSize = 0.5; m.gapSize = 0.5; m.dashScale = 1; }
       if (dim) m.color = new Color(0.5, 0.5, 0.5); // multiplies vertex colors
       if (opts.always) { m.depthTest = false; m.depthWrite = false; }
       return m;
     };
     const order = opts.renderOrder ?? 0;
 
-    const visMat = mkMat(!!opts.dashedVisible, false);
+    const visMat = mkMat(false);
     visMat.depthFunc = LessEqualDepth;
-    this.passes.push(new LinePass(parent, visMat, order));
+    this.passes.push(new LinePass(parent, visMat, order, !!opts.dashedVisible));
     this.materials.push(visMat);
 
     if (opts.occluded) {
-      const occMat = mkMat(true, true);
+      const occMat = mkMat(true);
       occMat.depthFunc = GreaterDepth;
       occMat.depthWrite = false;
-      this.passes.push(new LinePass(parent, occMat, order));
+      this.passes.push(new LinePass(parent, occMat, order, true));
       this.materials.push(occMat);
     }
   }
@@ -384,13 +398,6 @@ class ThickLines {
 
   clear(): void {
     for (const p of this.passes) p.clear();
-  }
-
-  /** Period of the dashed pattern, in scaled scene units. */
-  setDashScale(scale: number): void {
-    for (const m of this.materials) {
-      if (m.dashed) m.dashScale = scale;
-    }
   }
 
   setResolution(res: Vector2): void {
@@ -464,8 +471,6 @@ export async function initRenderer(canvas: HTMLCanvasElement): Promise<Renderer>
   function applySceneScale(): void {
     const s = 1 / sceneScale;
     root.scale.set(s, s, s);
-    // Keep the dashed pattern ~0.1 scaled units regardless of sceneScale.
-    for (const l of allLines) l.setDashScale(1);
   }
 
   function updateCamera(): void {
