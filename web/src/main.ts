@@ -1947,14 +1947,16 @@ async function runSolver(renderer: Renderer): Promise<void> {
 async function main(): Promise<void> {
   const renderer = await initRenderer(canvas);
   activeRenderer = renderer;
-  if (renderer.kind !== "webgpu") {
+  if (renderer.kind === "none") {
     showBanner(
-      "WebGPU is not available in this browser. " +
-      "Try Chrome 113+, Edge 113+, or Safari 18.2+ on a supported GPU. " +
-      "Firefox needs `dom.webgpu.enabled` flipped in about:config.",
+      "3D rendering is unavailable in this browser (neither WebGPU nor " +
+      "WebGL2 could be initialised). Backend calls still work via /docs.",
     );
     setStatus("renderer disabled — backend calls still work via /docs");
     return;
+  }
+  if (renderer.kind === "webgl2-fallback") {
+    setStatus("WebGPU unavailable — running on the WebGL2 fallback");
   }
 
   try {
