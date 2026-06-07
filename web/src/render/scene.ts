@@ -11,8 +11,11 @@
 
 import {
   Color,
+  DynamicDrawUsage,
   GreaterDepth,
   Group,
+  InstancedInterleavedBuffer,
+  InterleavedBufferAttribute,
   LessEqualDepth,
   Line2NodeMaterial,
   Mesh,
@@ -254,10 +257,92 @@ type ThickOpts = {
   renderOrder?: number;
 };
 
+// One pass = one fat-line mesh backed by preallocated, dynamically-updated
+// instance buffers. We update the buffers IN PLACE (writeBuffer) and control
+// how many segments draw via `geometry.instanceCount`, rather than calling the
+// addon's setPositions/setColors which allocate fresh buffers every frame.
+// The latter corrupts three.js's WebGPU instance-buffer state — when a buffer
+// grows, the colour buffer's GPU allocation is left at its first (often tiny)
+// size, which invalidates the command buffer and freezes the renderer. Buffers
+// only ever grow (capacity doubles), and growth recreates the attributes once.
+class LinePass {
+  readonly mesh: LineSegments2;
+  private geom: LineSegmentsGeometry;
+  private capacity = 0;       // segments
+  private posBuf: InstancedInterleavedBuffer | null = null; // stride 6: xyz xyz
+  private colBuf: InstancedInterleavedBuffer | null = null; // stride 6: rgb rgb
+  private distBuf: InstancedInterleavedBuffer | null = null; // stride 2: d0 d1
+
+  constructor(parent: Group, mat: FatLineMaterial, renderOrder: number) {
+    this.geom = new LineSegmentsGeometry();
+    this.mesh = new LineSegments2(this.geom, mat);
+    this.mesh.frustumCulled = false;
+    this.mesh.renderOrder = renderOrder;
+    this.mesh.visible = false;
+    parent.add(this.mesh);
+  }
+
+  // Growth allocates a FRESH geometry rather than enlarging the live one.
+  // three.js's WebGPU backend won't resize an instanced buffer's GPU storage
+  // in place (the colour buffer in particular stays at its first size, which
+  // invalidates the command buffer), and disposing the live geometry would
+  // free buffers still referenced by an in-flight frame. A new geometry side-
+  // steps both: its buffers are sized once and only ever written in place. The
+  // old geometry is left for GC — growth is rare (capacity doubles).
+  private ensureCapacity(segs: number): void {
+    if (segs <= this.capacity) return;
+    const cap = Math.max(segs, this.capacity * 2, 64);
+    const mk = (stride: number): InstancedInterleavedBuffer => {
+      const b = new InstancedInterleavedBuffer(new Float32Array(cap * stride), stride, 1);
+      b.setUsage(DynamicDrawUsage);
+      return b;
+    };
+    const geom = new LineSegmentsGeometry();
+    this.posBuf  = mk(6);
+    this.colBuf  = mk(6);
+    this.distBuf = mk(2);
+    geom.setAttribute("instanceStart",      new InterleavedBufferAttribute(this.posBuf, 3, 0));
+    geom.setAttribute("instanceEnd",        new InterleavedBufferAttribute(this.posBuf, 3, 3));
+    geom.setAttribute("instanceColorStart", new InterleavedBufferAttribute(this.colBuf, 3, 0));
+    geom.setAttribute("instanceColorEnd",   new InterleavedBufferAttribute(this.colBuf, 3, 3));
+    geom.setAttribute("instanceDistanceStart", new InterleavedBufferAttribute(this.distBuf, 1, 0));
+    geom.setAttribute("instanceDistanceEnd",   new InterleavedBufferAttribute(this.distBuf, 1, 1));
+    this.geom = geom;
+    this.mesh.geometry = geom;
+    this.capacity = cap;
+  }
+
+  /** `pos`/`col` are deinterleaved arrays of length segs*6 (xyz xyz / rgb rgb). */
+  set(pos: Float32Array, col: Float32Array, segs: number): void {
+    this.ensureCapacity(segs);
+    const pb = this.posBuf!, cb = this.colBuf!, db = this.distBuf!;
+    pb.array.set(pos.subarray(0, segs * 6));
+    cb.array.set(col.subarray(0, segs * 6));
+    // Cumulative segment distances for dashing (mirrors computeLineDistances).
+    const da = db.array as Float32Array;
+    let acc = 0;
+    for (let s = 0; s < segs; s++) {
+      const o = s * 6;
+      const dx = pos[o + 3]! - pos[o]!;
+      const dy = pos[o + 4]! - pos[o + 1]!;
+      const dz = pos[o + 5]! - pos[o + 2]!;
+      da[s * 2] = acc;
+      acc += Math.hypot(dx, dy, dz);
+      da[s * 2 + 1] = acc;
+    }
+    pb.needsUpdate = true; cb.needsUpdate = true; db.needsUpdate = true;
+    this.geom.instanceCount = segs;
+    this.mesh.visible = true;
+  }
+
+  clear(): void {
+    this.geom.instanceCount = 0;
+    this.mesh.visible = false;
+  }
+}
+
 class ThickLines {
-  readonly geom = new LineSegmentsGeometry();
-  readonly visible: LineSegments2;
-  readonly occluded: LineSegments2 | null;
+  private readonly passes: LinePass[] = [];
   readonly materials: FatLineMaterial[] = [];
 
   constructor(parent: Group, resolution: Vector2, opts: ThickOpts = {}) {
@@ -273,28 +358,19 @@ class ThickLines {
       if (opts.always) { m.depthTest = false; m.depthWrite = false; }
       return m;
     };
+    const order = opts.renderOrder ?? 0;
 
     const visMat = mkMat(!!opts.dashedVisible, false);
     visMat.depthFunc = LessEqualDepth;
-    this.visible = new LineSegments2(this.geom, visMat);
-    this.visible.frustumCulled = false;
-    this.visible.renderOrder = opts.renderOrder ?? 0;
-    this.visible.visible = false;
-    parent.add(this.visible);
+    this.passes.push(new LinePass(parent, visMat, order));
     this.materials.push(visMat);
 
     if (opts.occluded) {
       const occMat = mkMat(true, true);
       occMat.depthFunc = GreaterDepth;
       occMat.depthWrite = false;
-      this.occluded = new LineSegments2(this.geom, occMat);
-      this.occluded.frustumCulled = false;
-      this.occluded.renderOrder = opts.renderOrder ?? 0;
-      this.occluded.visible = false;
-      parent.add(this.occluded);
+      this.passes.push(new LinePass(parent, occMat, order));
       this.materials.push(occMat);
-    } else {
-      this.occluded = null;
     }
   }
 
@@ -302,20 +378,12 @@ class ThickLines {
   set(segList: Float32Array<ArrayBuffer>): void {
     if (segList.length < 12) { this.clear(); return; }
     const { pos, col } = splitSegList(segList);
-    this.geom.setPositions(pos);
-    this.geom.setColors(col);
-    this.geom.instanceCount = pos.length / 6; // segments
-    this.visible.visible = true;
-    this.visible.computeLineDistances();
-    if (this.occluded) {
-      this.occluded.visible = true;
-      this.occluded.computeLineDistances();
-    }
+    const segs = pos.length / 6;
+    for (const p of this.passes) p.set(pos, col, segs);
   }
 
   clear(): void {
-    this.visible.visible = false;
-    if (this.occluded) this.occluded.visible = false;
+    for (const p of this.passes) p.clear();
   }
 
   /** Period of the dashed pattern, in scaled scene units. */
